@@ -69,6 +69,7 @@ impl Fingerprint {
                 p.padding,
                 p.show_camera,
                 &p.cursor,
+                &p.motion,
             ),
         );
         let mut zooms = p.zooms.clone();

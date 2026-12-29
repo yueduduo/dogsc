@@ -216,6 +216,20 @@ impl Display {
         self.conn.flush().unwrap();
         wait(230)
     }
+    fn scroll(&self, x: i16, y: i16, ticks: i32) {
+        self.move_pointer(x, y);
+        let button = if ticks > 0 { 5 } else { 4 };
+        for _ in 0..ticks.unsigned_abs() {
+            for event in [BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT] {
+                self.conn
+                    .xtest_fake_input(event, button, 10, self.root, 0, 0, 0)
+                    .unwrap();
+            }
+            self.conn.flush().unwrap();
+            wait(45);
+        }
+        wait(200);
+    }
     fn drag(&self, (x, y): (i16, i16), (to_x, to_y): (i16, i16)) {
         self.mouse(x, y, false);
         self.conn
@@ -612,6 +626,37 @@ fn main() {
         if scale.fract() == 0. {
             hints::run(&bin, scale as i16);
         }
+        return;
+    }
+    if env::var("DOGSC_TEST_CURSOR").as_deref() == Ok("1") {
+        let project = sample(tmp.path(), false);
+        let events = project.join("events/pointer.jsonl");
+        std::fs::write(
+            &events,
+            r#"{"time":0.0,"kind":"move","location":{"x":0.42,"y":0.42}}
+{"time":0.05,"kind":"move","location":{"x":0.50,"y":0.48}}
+{"time":0.10,"kind":"leftClick","location":{"x":0.50,"y":0.48}}
+{"time":0.50,"kind":"move","cursorAssetID":"system.pointing-hand","location":{"x":0.62,"y":0.52}}
+"#,
+        )
+        .unwrap();
+        let mut p = Project::load(&project).unwrap();
+        p.sources[0].events = Some(events);
+        p.cursor.asset_id = "dogsc.rounded-arrow".into();
+        p.cursor.size = 2.4;
+        p.save().unwrap();
+        let editor = Editor(Command::new(&bin).arg("gui").arg(&project).spawn().unwrap());
+        let display = Display::locate(editor.0.id(), scale as i16);
+        wait(1500);
+        // Switch left rail to 全片设置 (Tab::Style) or stay on Clip and scroll right inspector.
+        display.mouse(23, 476, true);
+        wait(400);
+        display.scroll(1050, 260, 7);
+        display.capture("cursor-panel-top");
+        display.scroll(1050, 260, 7);
+        display.capture("cursor-panel-1");
+        display.scroll(1050, 260, 10);
+        display.capture("cursor-panel-2");
         return;
     }
     if env::var("DOGSC_TEST_SETTINGS").as_deref() == Ok("1") {

@@ -23,6 +23,7 @@ pub struct Source {
     pub crop: Option<[f64; 4]>,
     pub aligned: std::collections::HashMap<String, crate::media_timeline::Aligned>,
     pub pointer: std::sync::Arc<[crate::cursor::Sample]>,
+    pub pointer_cache: crate::cursor::SpringCache,
     pub video: PathBuf,
     pub duration: f64,
     pub width: u32,
@@ -229,6 +230,7 @@ pub struct Project {
     pub export_settings: crate::export::VideoSettings,
     pub interaction: crate::interaction::Settings,
     pub cursor: crate::cursor::CursorStyle,
+    pub motion: crate::cursor::MotionStyle,
     pub root: PathBuf,
     pub sources: Vec<Source>,
     pub segments: Vec<Segment>,
@@ -268,6 +270,7 @@ impl Project {
             export_settings: crate::export::VideoSettings::for_new_project(),
             root,
             cursor: Default::default(),
+            motion: Default::default(),
             interaction: Default::default(),
             sources: vec![source],
             segments: vec![Segment {

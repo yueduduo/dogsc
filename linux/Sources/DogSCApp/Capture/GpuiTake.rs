@@ -127,7 +127,14 @@ impl Take {
         cr.paint().ok()?;
         cr.restore().ok()?;
         let rect = (0., 0., w as f64, h as f64);
-        crate::cursor::paint(&cr, source, t, &self.project.cursor, rect);
+        crate::cursor::paint(
+            &cr,
+            source,
+            t,
+            &self.project.cursor,
+            &self.project.motion,
+            rect,
+        );
         if let Some(cam) = self.preview.frame(Role::Camera) {
             let dest = crate::scene::camera_rect(
                 &self.project,

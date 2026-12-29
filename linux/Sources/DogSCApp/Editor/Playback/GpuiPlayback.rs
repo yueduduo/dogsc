@@ -331,7 +331,7 @@ impl Player {
         editor::composite_masks(&source, &p.masks, t);
         scene::paint_screen(&cr, p, canvas, screen, bg, t, |context| {
             editor::blit_quality(context, &source, rect, fast);
-            crate::cursor::paint(context, src, stamp, &p.cursor, rect);
+            crate::cursor::paint(context, src, stamp, &p.cursor, &p.motion, rect);
         });
         if let Some(cam) = self.playback.frame(Role::Camera) {
             let rect = scene::camera_rect(p, canvas, cam.width().into(), cam.height().into());

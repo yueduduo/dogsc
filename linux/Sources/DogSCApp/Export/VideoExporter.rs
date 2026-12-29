@@ -420,6 +420,7 @@ impl<'a> Graph<'a> {
             crate::cursor::render(
                 source,
                 &self.project.cursor,
+                &self.project.motion,
                 segment,
                 self.fps,
                 frames,
@@ -1883,6 +1884,8 @@ mod tests {
         p.sources[0].pointer = crate::cursor::read(&events).unwrap();
         p.cursor.asset_id = "system.touch-dot".into();
         p.cursor.size = 3.;
+        // Step-timing check uses linear cursor mode (no zero-phase spring lookahead).
+        p.motion.cursor = crate::cursor::CursorMotionStyle::None;
         p.scene.crop = [0.5, 0., 0.5, 1.];
         p.segments[0].duration = 1.6;
         p.segments[0].speed = 2.;
@@ -1907,9 +1910,10 @@ mod tests {
         assert_eq!(frames.len(), 16 * 160 * 180);
         let pixel = |f: usize, x: usize| frames[(f * 180 + 90) * 160 + x];
         assert!(pixel(7, 80) < 20);
-        assert!(pixel(8, 80) > 185);
+        // Mac touchDot uses calibratedWhite 0.72 at alpha 0.88 over black (~155–170 luma).
+        assert!(pixel(8, 80) > 140, "center={}", pixel(8, 80));
         assert!(pixel(8, 40) < 20);
-        assert!(pixel(15, 40) > 185);
+        assert!(pixel(15, 40) > 140, "zoomed={}", pixel(15, 40));
         assert!(pixel(15, 80) < 20);
     }
 

@@ -278,3 +278,73 @@ impl Clock {
         Ok(())
     }
 }
+
+pub fn pointer_timing_advance(source: &Source) -> f64 {
+    let Some(aligned) = source.aligned.get("pointerEvents") else {
+        return 0.0;
+    };
+    let start = aligned.reference["sourceStartTime"].as_f64().unwrap_or(0.0);
+    let offset = aligned.reference["startOffset"].as_f64().unwrap_or(0.0);
+    start - offset
+}
+
+pub fn set_pointer_timing_advance(source: &mut Source, advance: f64) -> Result<()> {
+    if !advance.is_finite() {
+        return Err("光标时间偏移无效".into());
+    }
+    let advance = advance.clamp(-1.0, 1.0);
+    let original = source
+        .aligned
+        .get("pointerEvents")
+        .map(|a| a.original.clone())
+        .or_else(|| source.events.clone())
+        .ok_or("当前片段没有独立的鼠标事件轨道")?;
+    let mut reference = source
+        .aligned
+        .get("pointerEvents")
+        .map(|a| a.reference.clone())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !reference.is_object() {
+        reference = serde_json::json!({});
+    }
+    reference["sourceStartTime"] = serde_json::json!(advance.max(0.0));
+    reference["startOffset"] = serde_json::json!((-advance).max(0.0));
+    let mut clock: Clock = serde_json::from_value(reference.clone()).map_err(|e| e.to_string())?;
+    if !clock.active() {
+        source.aligned.remove("pointerEvents");
+        source.events = Some(original);
+    } else {
+        clock.validate()?;
+        let folder = Arc::new(
+            tempfile::Builder::new()
+                .prefix("dogsc-clock-")
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir()
+                .map_err(|e| e.to_string())?,
+        );
+        let dest = folder.path().join("pointer.jsonl");
+        clock.events(&original, &dest, source.duration)?;
+        source.events = Some(dest);
+        source.aligned.insert(
+            "pointerEvents".into(),
+            Aligned {
+                original,
+                reference,
+                _folder: folder,
+            },
+        );
+    }
+    if let Some(path) = &source.events {
+        let tracks = crate::cursor::read_tracks(path)?;
+        source.pointer = tracks.pointer;
+        source.pointer_cache = Default::default();
+        source.keyboard = tracks.keyboard;
+        source.clicks = source
+            .pointer
+            .iter()
+            .filter(|s| s.click)
+            .map(|s| (s.time, s.x, s.y))
+            .collect();
+    }
+    Ok(())
+}

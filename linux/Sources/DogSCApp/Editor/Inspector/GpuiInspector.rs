@@ -44,6 +44,7 @@ pub(super) struct InspectorState {
     thumbs: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     decoding: bool,
     media: library::MediaState,
+    cursor_ui: cursor_controls::CursorUiState,
 }
 
 struct Ui<'a, 'b> {
@@ -938,7 +939,7 @@ impl Ui<'_, '_> {
                 }
                 body = body
                     .child(self.section("clip-canvas", "画布", "layout", self.appearance(p)))
-                    .child(self.section("cursor", "光标", "cursor", self.cursor_controls(p)));
+                    .child(self.section("cursor", "光标", "cursor", self.cursor_controls(e)));
                 if p.has_keyboard_activity() {
                     body = body.child(self.keyboard_link(e));
                 }
@@ -946,7 +947,7 @@ impl Ui<'_, '_> {
             Tab::Style => {
                 body = body
                     .child(self.appearance(p))
-                    .child(self.section("cursor", "光标", "cursor", self.cursor_controls(p)))
+                    .child(self.section("cursor", "光标", "cursor", self.cursor_controls(e)))
                     .child(self.keyboard_link(e))
             }
             Tab::Sound => {

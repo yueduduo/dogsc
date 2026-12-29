@@ -65,6 +65,7 @@ fn load_pointer(source: &mut Source) -> Result<()> {
     if let Some(path) = &source.events {
         let tracks = crate::cursor::read_tracks(path)?;
         source.pointer = tracks.pointer;
+        source.pointer_cache = Default::default();
         source.keyboard = tracks.keyboard;
         source.clicks = source
             .pointer
@@ -298,7 +299,11 @@ impl Project {
             "cursorStyle":self.cursor,
             "canvas":encode_canvas(self),
             "camera":encode_camera(self),
-            "motion":{"lens":{"diagonalFocus":self.scene.diagonal_focus,"depth":self.scene.depth,"focusAngle":self.scene.focus_angle,"focusDirection":"手动",
+            "motion":{"cursor":self.motion.cursor,
+                "cursorSpringMass":self.motion.cursor_spring_mass,
+                "cursorSpringStiffness":self.motion.cursor_spring_stiffness,
+                "cursorSpringDamping":self.motion.cursor_spring_damping,
+                "lens":{"diagonalFocus":self.scene.diagonal_focus,"depth":self.scene.depth,"focusAngle":self.scene.focus_angle,"focusDirection":"手动",
                 "vignetteEnabled":self.scene.vignette_enabled,"vignetteStrength":self.scene.vignette_strength,
                 "texture":self.scene.texture,"textureStrength":self.scene.texture_strength,"scanlineStrength":self.scene.scanline_strength}},
             "audio":{"isSystemMuted":self.system_muted,"isMicrophoneMuted":self.mic_muted,"systemVolume":self.system_volume,"microphoneVolume":self.mic_volume,"clickSounds":self.interaction.click_sounds,"typingSounds":self.interaction.typing_sounds,"motionSounds":self.interaction.motion_sounds,"soundMix":self.interaction.sound_mix},
@@ -393,6 +398,9 @@ impl Project {
         if !data["cursorStyle"].is_null() {
             p.cursor =
                 serde_json::from_value(data["cursorStyle"].clone()).map_err(|e| e.to_string())?;
+        }
+        if !data["motion"].is_null() {
+            p.motion = serde_json::from_value(data["motion"].clone()).map_err(|e| e.to_string())?;
         }
         if let Some(s) = data["dogscLinux"]["background"].as_str() {
             p.background = s.into();

@@ -3,6 +3,7 @@ impl Project {
     pub fn validate(&self) -> Result<()> {
         self.scene.validate(&self.root)?;
         self.cursor.validate()?;
+        self.motion.validate()?;
         self.interaction.validate()?;
         if self.segments.is_empty() {
             return Err("时间线至少保留一段视频".into());

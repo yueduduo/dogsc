@@ -238,7 +238,7 @@ impl TakeReview {
         let _ = cr.set_source_surface(&frame, 0., 0.);
         let _ = cr.paint();
         let _ = cr.restore();
-        dogsc::cursor::paint(cr, src, t, &self.project.cursor, rect);
+        dogsc::cursor::paint(cr, src, t, &self.project.cursor, &self.project.motion, rect);
         if let Some(camera) = player.frame(Role::Camera) {
             let dest = dogsc::scene::camera_rect(
                 &self.project,

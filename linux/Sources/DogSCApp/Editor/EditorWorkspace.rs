@@ -307,7 +307,14 @@ impl Editor {
             time,
             |cr| {
                 blit_quality(cr, &image, image_rect, self.fast_preview);
-                crate::cursor::paint(cr, source, source_time, &self.project.cursor, image_rect);
+                crate::cursor::paint(
+                    cr,
+                    source,
+                    source_time,
+                    &self.project.cursor,
+                    &self.project.motion,
+                    image_rect,
+                );
             },
         );
         if let Some(pip) = self.preview.frame(Role::Camera) {
