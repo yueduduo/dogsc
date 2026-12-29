@@ -249,16 +249,16 @@ impl Display {
                 .expect("Xvfb keyboard mapping") as u8
     }
     fn ctrl(&self, key: u8) {
-        let ctrl = self.keycode(0xffe3);
-        let key = self.keycode(u32::from(key));
-        for (event, code) in [
-            (KEY_PRESS_EVENT, ctrl),
-            (KEY_PRESS_EVENT, key),
-            (KEY_RELEASE_EVENT, key),
-            (KEY_RELEASE_EVENT, ctrl),
-        ] {
+        self.chord(&[0xffe3, u32::from(key)]);
+    }
+    fn chord(&self, symbols: &[u32]) {
+        for (event, &sym) in symbols
+            .iter()
+            .map(|key| (KEY_PRESS_EVENT, key))
+            .chain(symbols.iter().rev().map(|key| (KEY_RELEASE_EVENT, key)))
+        {
             self.conn
-                .xtest_fake_input(event, code, 15, self.root, 0, 0, 0)
+                .xtest_fake_input(event, self.keycode(sym), 15, self.root, 0, 0, 0)
                 .unwrap();
         }
         self.conn.flush().unwrap();
@@ -339,7 +339,147 @@ impl Display {
         expect("requested", 1.);
         println!("GPUI layout: left, right, timeline, scaled drag, Ctrl+=/-/0 passed");
     }
-    fn capture(&self, name: &str) -> Pixbuf {
+    fn check_crop(&self, project: &Path) {
+        let suffix = if self.scale == 2 { "@2x" } else { "" };
+        let original = Project::load(project).unwrap();
+        let source = &original.sources[0];
+        let scale = (640. / source.width as f64).min(380. / source.height as f64);
+        let w = source.width as f64 * scale;
+        let h = source.height as f64 * scale;
+        let corner = (
+            (599. - w / 2.).round() as i16,
+            (241. - h / 2.).round() as i16,
+        );
+        let drag = ((w * 0.2).round() as i16, (h * 0.2).round() as i16);
+        let manifest = project.join("project.json");
+        let bytes = std::fs::read(&manifest).unwrap();
+        let open = || {
+            self.mouse(348, 501, true);
+            wait(400);
+            self.drag(corner, (corner.0 + drag.0, corner.1 + drag.1));
+        };
+        open();
+        self.chord(&[0xff1b]);
+        assert_eq!(
+            std::fs::read(&manifest).unwrap(),
+            bytes,
+            "cancel must not save a draft"
+        );
+        open();
+        self.mouse(871, 465, true); // only this occurrence of the recording
+        self.mouse(110, 410, false);
+        self.capture(&format!("crop{suffix}"));
+        self.chord(&[0x20]);
+        self.capture(&format!("crop-preview{suffix}"));
+        assert_eq!(
+            std::fs::read(&manifest).unwrap(),
+            bytes,
+            "preview must not edit the document"
+        );
+        self.chord(&[0xff0d]);
+        let edited = Project::load(project).unwrap();
+        let target = edited.segments[1]
+            .crop
+            .expect("second clip should have its own crop");
+        let expected_x = ((drag.0 as f64 / w) * source.width as f64).round() / source.width as f64;
+        let expected_y =
+            ((drag.1 as f64 / h) * source.height as f64).round() / source.height as f64;
+        for (value, want) in
+            target
+                .into_iter()
+                .zip([expected_x, expected_y, 1. - expected_x, 1. - expected_y])
+        {
+            assert!(
+                (value - want).abs() < 1e-6,
+                "wrong crop at {}x: {target:?}",
+                self.scale
+            );
+        }
+        assert!(edited
+            .segments
+            .iter()
+            .enumerate()
+            .all(|(i, s)| i == 1 || s.crop.is_none()));
+        assert_eq!(edited.scene.crop, original.scene.crop);
+        self.ctrl(b'z');
+        let undone = Project::load(project).unwrap();
+        assert_eq!(undone.segments, original.segments);
+        assert_eq!(undone.scene.crop, original.scene.crop);
+        println!(
+            "GPUI raw crop, drag, scope, preview, save, cancel and undo passed at {}x",
+            self.scale
+        );
+    }
+    fn check_monitor_modes(&self, original: &Pixbuf) {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Mode {
+            Editor,
+            Wide,
+            Focus,
+        }
+        let suffix = if self.scale == 2 { "@2x" } else { "" };
+        // Sample both side panels as well as the title bar and the space
+        // occupied by the timeline. Positions are logical in both modes.
+        let mode = |shot: &Pixbuf| {
+            let scale = self.scale as usize;
+            let pixels = shot.read_pixel_bytes();
+            let green = |x: usize, y: usize| {
+                pixels[y * scale * shot.rowstride() as usize + x * scale * 4 + 1]
+            };
+            let ink = |left: usize| {
+                (70..410)
+                    .flat_map(|y| (left..left + 200).map(move |x| (x, y)))
+                    .filter(|&(x, y)| green(x, y) < 190)
+                    .count()
+            };
+            let title = green(310, 20);
+            let timeline = green(4, 595);
+            match (title, timeline, ink(8), ink(950)) {
+                (0..=55, 0..=55, 5000.., 5000..) => Some(Mode::Focus),
+                (210.., 210.., 0..=20, 0..=20) => Some(Mode::Wide),
+                (210.., 210.., 150.., 150..) => Some(Mode::Editor),
+                _ => None,
+            }
+        };
+        // A software Vulkan renderer can still be presenting the previous
+        // frame at 2x. Don't advance to the next action until it has changed.
+        let expect = |want: Mode| {
+            let until = std::time::Instant::now() + Duration::from_secs(4);
+            loop {
+                let got = mode(&self.pixels());
+                if got == Some(want) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < until,
+                    "expected {want:?}, saw {got:?}"
+                );
+                wait(120);
+            }
+        };
+        assert_eq!(mode(original), Some(Mode::Editor));
+        self.mouse(880, 501, true);
+        self.mouse(580, 338, false);
+        expect(Mode::Wide);
+        self.capture(&format!("editor-wide{suffix}"));
+        self.chord(&[0xffe3, 0xffe1, u32::from(b'f')]);
+        expect(Mode::Focus);
+        self.capture(&format!("editor-focused{suffix}"));
+        self.chord(&[0xff1b]);
+        expect(Mode::Wide);
+        self.chord(&[0xff1b]);
+        expect(Mode::Editor);
+        self.mouse(902, 501, true);
+        self.mouse(580, 338, false);
+        expect(Mode::Focus);
+        self.chord(&[0xff1b]);
+        expect(Mode::Editor);
+        println!(
+            "GPUI wide view, focused preview and Esc restoration passed at {}x",
+            self.scale
+        );
+    }
+    fn pixels(&self) -> Pixbuf {
         let geom = self.conn.get_geometry(self.win).unwrap().reply().unwrap();
         let (w, h) = (1170 * self.scale as u16, 765 * self.scale as u16);
         assert_eq!((geom.width, geom.height), (w, h), "GPUI viewport size");
@@ -355,7 +495,7 @@ impl Display {
             p.swap(0, 2);
             p[3] = 255;
         }
-        let image = Pixbuf::from_mut_slice(
+        Pixbuf::from_mut_slice(
             data,
             gdk_pixbuf::Colorspace::Rgb,
             true,
@@ -363,7 +503,10 @@ impl Display {
             w.into(),
             h.into(),
             4 * i32::from(w),
-        );
+        )
+    }
+    fn capture(&self, name: &str) -> Pixbuf {
+        let image = self.pixels();
         let file =
             PathBuf::from(env::var_os("DOGSC_GPUI_OUT").unwrap()).join(format!("{name}.png"));
         image.savev(&file, "png", &[]).unwrap();
@@ -467,8 +610,10 @@ fn main() {
             display.capture("motion");
         } else {
             let shot = display.capture(if scale == 2 { "editor@2x" } else { "editor" });
+            display.check_monitor_modes(&shot);
+            display.check_crop(&project);
             if scale == 2 {
-                layout::compare(&shot, 1)
+                layout::compare(&shot, 1, 0.5)
             } else {
                 check_play(&shot);
                 display.mouse(21, 248, true);

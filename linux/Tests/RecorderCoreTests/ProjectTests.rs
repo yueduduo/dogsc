@@ -366,10 +366,12 @@ fn recover_unpublished_takes_once_and_keep_markers() {
     }
     let mut p = finish(&root, "单个窗口", &[0.6]).unwrap();
     p.title = "中断前的工程".into();
+    p.scene.crop = [0., 0., 0.5, 0.5];
     p.save().unwrap();
     let p = dogsc::recovery::recover(&root).unwrap();
     assert_eq!(p.title, "中断前的工程");
     assert_eq!(p.sources.len(), 2);
+    assert_eq!(p.sources[1].crop, Some([0., 0., 1., 1.]));
     assert_eq!(p.markers[1].time, 2.7);
     assert_eq!(p.markers[1].name, "标记 2");
     assert!(dogsc::recovery::recover(&root).is_err());
@@ -410,7 +412,13 @@ fn freeze_holds_current_image_and_privacy_and_merge_checks_continuity() {
     let root = create_package(tmp.path(), None).unwrap();
     clip(&root);
     let mut p = finish(&root, "整块屏幕", &[1.4]).unwrap();
+    let crop = Some([0.25, 0., 0.5, 1.]);
+    p.segments[0].crop = crop;
     p.split(0.5).unwrap();
+    assert_eq!(p.segments[1].crop, crop);
+    p.segments[1].crop = None;
+    assert!(p.merge(0).is_err());
+    p.segments[1].crop = crop;
     p.merge(0).unwrap();
     assert_eq!(p.segments.len(), 1);
     p.masks.push(Mask {
@@ -424,6 +432,7 @@ fn freeze_holds_current_image_and_privacy_and_merge_checks_continuity() {
     });
     p.freeze(1., 0.8).unwrap();
     assert_eq!(p.segments.len(), 3);
+    assert_eq!(p.sources[p.segments[1].source].crop, crop);
     assert!((p.duration() - 2.8).abs() < 1e-5);
     assert!(p.merge(0).is_err());
     assert!(
@@ -436,24 +445,29 @@ fn freeze_holds_current_image_and_privacy_and_merge_checks_continuity() {
     assert!((p.markers[0].time - 2.2).abs() < 1e-5);
     p.save().unwrap();
     let p = Project::load(&root).unwrap();
-    let info = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(&p.sources[1].video)
-        .args(["-f", "framemd5", "-"])
-        .output()
-        .unwrap();
-    assert!(info.status.success());
-    let text = String::from_utf8(info.stdout).unwrap();
-    let sums: Vec<_> = text
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .map(|line| line.split(',').next_back())
-        .collect();
+    assert!(p.segments.iter().all(|segment| segment.crop == crop));
+    assert_eq!(p.sources[1].crop, crop);
+    let cropped_frames = |source: &Source| {
+        let info = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&source.video)
+            // The central half of the 160 × 96 synthetic recording.
+            .args(["-vf", "crop=80:96:40:0", "-f", "framemd5", "-"])
+            .output()
+            .unwrap();
+        assert!(info.status.success());
+        String::from_utf8(info.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split(',').next_back().unwrap().trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let source = cropped_frames(&p.sources[0]);
+    let sums = cropped_frames(&p.sources[1]);
+    assert_eq!(source.len(), 60);
     assert_eq!(sums.len(), 24);
-    assert_eq!(
-        sums.iter().collect::<std::collections::HashSet<_>>().len(),
-        1
-    );
+    assert!(sums.iter().all(|sum| *sum == source[30]));
 }
 
 #[test]
@@ -594,4 +608,150 @@ fn imported_mixer_preserves_inherited_mute_and_explicit_clip_overrides() {
     assert_eq!(p.segments[2].audio.levels(&p), (0.5, 0.));
     assert_eq!(p.segments[1].audio.system_volume, Some(0.3));
     assert_eq!(p.segments[1].audio.microphone_volume, Some(0.8));
+}
+
+#[test]
+fn append_keeps_primary_additional_and_segment_crops_independent() {
+    let tmp = tempdir().unwrap();
+    let src = create_package(tmp.path(), Some("source")).unwrap();
+    let dst = create_package(tmp.path(), Some("target")).unwrap();
+    let video = clip(&src);
+    clip(&dst);
+    let mut part = finish(&src, "屏幕", &[]).unwrap();
+    let full = [0., 0., 1., 1.];
+    let primary = [0.25, 0., 0.5, 1.];
+    let extra = [0., 0.25, 1., 0.5];
+    let local = [0.5, 0., 0.5, 0.5];
+    part.scene.crop = primary;
+    part.append(&video).unwrap();
+    assert_eq!(part.sources[1].crop, Some(full));
+    assert_eq!(part.segments[1].crop, None);
+    part.sources[1].crop = Some(extra);
+    part.split(1.).unwrap();
+    part.split(3.).unwrap();
+    part.segments[1].crop = Some(full);
+    part.segments[3].crop = Some(local);
+    part.speed(3, 2.).unwrap();
+    part.save().unwrap();
+
+    // Read the same Swift fields without the Linux extension, edit via
+    // linux.json, then append the package and remove the source entirely.
+    let mut mac: Value = serde_json::from_slice(&fs::read(part.manifest_path()).unwrap()).unwrap();
+    mac.as_object_mut().unwrap().remove("dogscLinux");
+    assert_eq!(
+        mac["additionalSources"][0]["crop"],
+        json!({"x":0., "y":0.25, "width":1., "height":0.5})
+    );
+    let seq = &mac["timeline"]["sourceSequence"]["segments"];
+    assert_eq!(seq[3]["sourceID"], mac["additionalSources"][0]["id"]);
+    assert_eq!(
+        seq[3]["crop"],
+        json!({"x":0.5,"y":0.,"width":0.5,"height":0.5})
+    );
+    let original = mac.to_string();
+    fs::write(part.manifest_path(), &original).unwrap();
+    let mut imported = Project::load(&src).unwrap();
+    assert_eq!(imported.segments, part.segments);
+    imported.move_segment(3, 0).unwrap();
+    imported.save().unwrap();
+    assert_eq!(fs::read_to_string(part.manifest_path()).unwrap(), original);
+
+    let mut target = finish(&dst, "屏幕", &[]).unwrap();
+    target.append(&src.join("linux.json")).unwrap();
+    fs::remove_dir_all(src).unwrap();
+    target.scene.crop = [0., 0., 0.5, 1.];
+    target.save().unwrap();
+    let loaded = Project::load(&dst).unwrap();
+    assert_eq!(loaded.scene.crop, target.scene.crop);
+    assert_eq!(loaded.sources[0].crop, None);
+    assert_eq!(loaded.sources[1].crop, Some(primary));
+    assert_eq!(loaded.sources[2].crop, Some(extra));
+    let crops: Vec<_> = loaded.segments.iter().map(|s| (s.source, s.crop)).collect();
+    assert_eq!(
+        crops,
+        [
+            (0, None),
+            (2, Some(local)),
+            (1, None),
+            (1, Some(full)),
+            (2, None)
+        ]
+    );
+}
+
+#[test]
+fn missing_additional_crop_preserves_legacy_linux_and_swift_defaults() {
+    let tmp = tempdir().unwrap();
+    let root = create_package(tmp.path(), None).unwrap();
+    let video = clip(&root);
+    let mut p = finish(&root, "屏幕", &[]).unwrap();
+    p.scene.crop = [0.25, 0., 0.5, 1.];
+    p.append(&video).unwrap();
+    p.save().unwrap();
+    let path = p.manifest_path();
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["additionalSources"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("crop");
+    fs::write(&path, data.to_string()).unwrap();
+    let legacy = Project::load(&root).unwrap();
+    assert_eq!(
+        legacy.sources[1].crop.unwrap_or(legacy.scene.crop),
+        p.scene.crop
+    );
+    legacy.save().unwrap();
+    let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Swift treats null or absent additional crops as full frame. Saving an
+    // older Linux project must never expose the previously cropped region.
+    assert_eq!(
+        updated["additionalSources"][0]["crop"],
+        updated["canvas"]["crop"]
+    );
+    data.as_object_mut().unwrap().remove("dogscLinux");
+    fs::write(path, data.to_string()).unwrap();
+    let swift = Project::load(&root).unwrap();
+    assert_eq!(swift.scene.crop, p.scene.crop);
+    assert_eq!(swift.sources[1].crop, Some([0., 0., 1., 1.]));
+}
+
+#[test]
+fn invalid_additional_or_segment_crops_cannot_be_saved_or_appended() {
+    let tmp = tempdir().unwrap();
+    let src = create_package(tmp.path(), Some("source")).unwrap();
+    let dst = create_package(tmp.path(), Some("target")).unwrap();
+    let video = clip(&src);
+    clip(&dst);
+    let mut p = finish(&src, "屏幕", &[]).unwrap();
+    p.append(&video).unwrap();
+    p.save().unwrap();
+    let mut target = finish(&dst, "屏幕", &[]).unwrap();
+    let before = target.segments.clone();
+    let media_count = || fs::read_dir(dst.join("media")).unwrap().count();
+    let count = media_count();
+    let original = fs::read(p.manifest_path()).unwrap();
+    for additional in [true, false] {
+        let mut invalid = p.clone();
+        let crop = if additional {
+            &mut invalid.sources[1].crop
+        } else {
+            &mut invalid.segments[1].crop
+        };
+        *crop = Some([0., f64::NAN, 1., 0.25]);
+        assert!(invalid.save().is_err());
+        assert_eq!(fs::read(p.manifest_path()).unwrap(), original);
+        let mut data: Value = serde_json::from_slice(&original).unwrap();
+        let item = if additional {
+            &mut data["additionalSources"][0]
+        } else {
+            &mut data["timeline"]["sourceSequence"]["segments"][1]
+        };
+        item["crop"] = json!({"x":0.75,"y":0.,"width":0.5,"height":1.});
+        fs::write(p.manifest_path(), data.to_string()).unwrap();
+        assert!(target.append(&src).is_err());
+        assert_eq!(target.segments, before);
+        assert_eq!(target.sources.len(), 1);
+        assert_eq!(media_count(), count);
+        fs::write(p.manifest_path(), &original).unwrap();
+    }
 }

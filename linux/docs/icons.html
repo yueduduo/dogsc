@@ -30,7 +30,7 @@ label{font-size:14px}button{border:0;color:var(--blue);font:inherit;cursor:point
 </main>
 <script src="icons.js"></script>
 <script>
-const names="应用标志 场景预设 主题 删除工程 设置 导出偏好 素材 标题 字幕 配乐 助手 全片设置 图层 左侧面板 右侧面板 返回 更多字幕操作 字幕样式 样式图标 展开样式 字体下拉 粗体 适应画面 裁切 添加 辅助线 循环播放 画中画 全屏 上一帧 下一帧 音量 选择 剪刀 抓手 撤销 重做 分割 制作副本 删除片段 书签 添加元素 录旁白 AI剪辑 缩略图 波形 磁吸 可见性 全览 缩小时间线 放大时间线 快捷键 轨道 折叠轨道 字幕轨 画面轨 运镜轨 轨道锁 显示轨道".split(' ');
+const names="应用标志 场景预设 主题 删除工程 设置 导出偏好 素材 标题 字幕 配乐 助手 录制条 最近项目 左侧面板 右侧面板 返回 更多字幕操作 字幕样式 样式图标 展开样式 字体下拉 粗体 适应画面 裁切 添加 辅助线 循环播放 收起两侧面板 专注预览 上一帧 下一帧 音量 选择 剪刀 抓手 撤销 重做 分割 制作副本 删除片段 书签 添加元素 录旁白 AI剪辑 缩略图 波形 磁吸 可见性 全览 缩小时间线 放大时间线 快捷键 轨道 折叠轨道 字幕轨 画面轨 运镜轨 轨道锁 显示轨道".split(' ');
 const $=id=>document.getElementById(id);
 const byName=Object.fromEntries(icons.map(([name],i)=>[name,names[i]]));
 const distance=([,,,,a,b,c,d])=>Math.abs(a-c)+Math.abs(b-d);

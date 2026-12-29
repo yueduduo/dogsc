@@ -71,7 +71,7 @@ fn similarity(a: &Raster, b: &Raster, center: (i32, i32), radius: i32, offset: (
     best
 }
 
-pub(super) fn compare(p: &Pixbuf, tolerance: i32) {
+pub(super) fn compare(p: &Pixbuf, tolerance: i32, max_offset: f64) {
     let reference = Pixbuf::from_file("../docs/images/editor.png").unwrap();
     let mac = Raster::new(&reference);
     let actual = Raster::new(p);
@@ -140,8 +140,16 @@ pub(super) fn compare(p: &Pixbuf, tolerance: i32) {
     for (name, x, y, r) in controls {
         let a = mac.bounds(x, y, r);
         let b = actual.bounds(x, y, r);
-        let shift = ((b.0 - a.0) / 2, (b.1 - a.1) / 2);
-        let score = similarity(&mac, &actual, (x, y), r, shift);
+        // Bounds store the sum of opposite edges. Even/odd ink extents
+        // give half-pixel centres that integer division would hide.
+        let shift = (f64::from(b.0 - a.0) * 0.5, f64::from(b.1 - a.1) * 0.5);
+        let score = similarity(
+            &mac,
+            &actual,
+            (x, y),
+            r,
+            (shift.0.round() as i32, shift.1.round() as i32),
+        );
         assert!(
             a.2 > 0 && a.3 > 0 && b.2 > 0 && b.3 > 0,
             "Missing {name} glyph"
@@ -151,7 +159,7 @@ pub(super) fn compare(p: &Pixbuf, tolerance: i32) {
             "{name} changed dimensions: {a:?} / {b:?}"
         );
         assert!(
-            shift.0.abs() <= tolerance && shift.1.abs() <= tolerance,
+            shift.0.abs() <= max_offset && shift.1.abs() <= max_offset,
             "{name} moved {shift:?} physical pixels"
         );
         assert!(score >= 0.92, "{name} silhouette mismatch: {score}");

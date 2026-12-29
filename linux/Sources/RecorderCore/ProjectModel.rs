@@ -14,6 +14,9 @@ const EPS: f64 = 1e-6;
 
 #[derive(Clone, Debug, Default)]
 pub struct Source {
+    /// Local crop of an additional recording. Legacy Linux projects may inherit
+    /// the canvas crop until the user edits the primary recording's framing.
+    pub crop: Option<[f64; 4]>,
     pub aligned: std::collections::HashMap<String, crate::media_timeline::Aligned>,
     pub pointer: std::sync::Arc<[crate::cursor::Sample]>,
     pub video: PathBuf,
@@ -32,6 +35,9 @@ pub struct Source {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Segment {
+    /// This occurrence overrides the shared source framing, even after a split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
     #[serde(default)]
     pub audio: SegmentAudio,
     pub source: usize,
@@ -203,6 +209,7 @@ pub struct AudioClip {
 
 #[derive(Clone, Debug)]
 pub struct Project {
+    pub export_settings: crate::export::VideoSettings,
     pub interaction: crate::interaction::Settings,
     pub cursor: crate::cursor::CursorStyle,
     pub root: PathBuf,
@@ -239,11 +246,13 @@ impl Project {
             .into_owned();
         let duration = source.duration;
         Self {
+            export_settings: crate::export::VideoSettings::for_new_project(),
             root,
             cursor: Default::default(),
             interaction: Default::default(),
             sources: vec![source],
             segments: vec![Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 0,
                 start: 0.,

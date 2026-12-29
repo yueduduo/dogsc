@@ -1,4 +1,5 @@
 use super::*;
+use crate::scene::geometry;
 use std::{env, process::Command, time::Instant};
 
 #[test]
@@ -24,8 +25,14 @@ fn normalized_zoom_and_canvas() {
     assert_eq!(zoom_at(&p, 0.5), (0.5, 0., 2.));
     assert_eq!(zoom_at(&p, 1.), (0., 0., 1.));
     let (canvas, image) = geometry(&p, &p.sources[0], 680., 500.);
-    assert_eq!(canvas, (0., 50., 680., 400.));
-    assert_eq!(image, (20., 70., 640., 360.));
+    assert_eq!(canvas, (0., 58.75, 680., 382.5));
+    assert!((image.2 / image.3 - 16. / 9.).abs() < 1e-8);
+    assert_eq!(image.1, 80.);
+    assert_eq!(image.3, 340.);
+    p.padding = 0;
+    let (unpadded, full) = geometry(&p, &p.sources[0], 680., 500.);
+    assert_eq!(canvas, unpadded);
+    assert_eq!(canvas, full);
 }
 
 #[test]

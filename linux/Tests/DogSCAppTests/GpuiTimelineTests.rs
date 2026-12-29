@@ -162,3 +162,11 @@ fn resized_tracks_preserve_preferred_height_after_compaction_and_keep_grips_on_t
     t.view.set_height(Track::Clip, None);
     assert_eq!(t.view.height(Track::Clip), 73.);
 }
+
+#[path = "EditorTimelineMultiSelectionTests.rs"]
+mod multi_selection;
+
+#[path = "EditorEffectTransferTests.rs"]
+mod group_clipboard;
+#[path = "TimelineReorderProjectionTests.rs"]
+mod group_drag;

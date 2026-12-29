@@ -7,6 +7,16 @@ impl Project {
         if self.segments.is_empty() {
             return Err("时间线至少保留一段视频".into());
         }
+        for source in &self.sources {
+            if let Some(crop) = source.crop {
+                if !crate::scene::valid_crop(crop) {
+                    return Err("录制素材裁切范围无效".into());
+                }
+                let mut scene = self.scene.clone();
+                scene.crop = crop;
+                scene.validate_source(source)?;
+            }
+        }
         for s in &self.segments {
             if [s.audio.system_volume, s.audio.microphone_volume]
                 .into_iter()
@@ -28,7 +38,10 @@ impl Project {
             {
                 return Err("视频片段超出源文件范围或速度无效".into());
             }
-            self.scene.validate_source(src)?;
+            if s.crop.is_some_and(|crop| !crate::scene::valid_crop(crop)) {
+                return Err("片段裁切范围无效".into());
+            }
+            self.segment_scene(s).validate_source(src)?;
         }
         if !(0.0..=1.).contains(&self.system_volume) || !(0.0..=1.).contains(&self.mic_volume) {
             return Err("音量应介于 0 与 1 之间".into());

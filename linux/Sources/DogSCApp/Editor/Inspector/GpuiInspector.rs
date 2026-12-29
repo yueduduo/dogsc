@@ -35,6 +35,7 @@ pub(super) struct InspectorState {
     canvas: Rc<Cell<CanvasRect>>,
     thumbs: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     decoding: bool,
+    media: library::MediaState,
 }
 
 struct Ui<'a, 'b> {
@@ -240,6 +241,8 @@ impl Ui<'_, '_> {
                         e.inspector.collapsed.insert(key);
                     }
                 })
+                .relative()
+                .top(ui(0.5))
                 .gap(ui(5.))
                 .child(glyph(icon_name, 12., self.p.text))
                 .child(

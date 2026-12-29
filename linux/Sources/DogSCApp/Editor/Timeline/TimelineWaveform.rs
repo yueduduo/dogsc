@@ -162,7 +162,7 @@ impl Waveforms {
         clip: &Segment,
         (x, y, w, h): Rect,
         viewport: f64,
-        dark: bool,
+        (background, ink): (u32, u32),
     ) {
         let left = x.max(0.);
         let right = (x + w).min(viewport);
@@ -180,13 +180,8 @@ impl Waveforms {
                 self.peaks(path, gain, source_time(left), source_time(right), &mut bins);
             }
         }
-        fill(cr, (x, y, w, h), if dark { 0x414754 } else { 0xebeced }, 0.);
-        Self::contour(
-            cr,
-            (left, y, right - left, h),
-            &bins,
-            if dark { 0xc2c8d4 } else { 0x737987 },
-        );
+        fill(cr, (x, y, w, h), background, 0.);
+        Self::contour(cr, (left, y, right - left, h), &bins, ink);
     }
 
     pub(in crate::editor) fn sound_band(

@@ -85,7 +85,7 @@ pub(crate) fn clock(t: f64) -> String {
 #[cfg(test)]
 use crate::motion::zoom_at;
 
-use crate::scene::{camera_rect, geometry};
+use crate::scene::{camera_rect, geometry_with_scene};
 
 fn rgb(cr: &Context, color: u32) {
     let channel = |n| ((color >> n) & 255u32) as f64 / 255.;
@@ -262,10 +262,11 @@ struct Editor {
 
 impl Editor {
     fn content(&self) -> (Rect, Rect) {
-        let source = self.project.segments[self.project.locate(self.preview_time()).0].source;
-        geometry(
+        let segment = &self.project.segments[self.project.locate(self.preview_time()).0];
+        geometry_with_scene(
             &self.project,
-            &self.project.sources[source],
+            &self.project.sources[segment.source],
+            &self.project.segment_scene(segment),
             self.viewer.allocated_width() as f64,
             self.viewer.allocated_height() as f64,
         )

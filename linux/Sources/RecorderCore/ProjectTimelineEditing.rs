@@ -27,6 +27,7 @@ impl Project {
         let b = self.segments.get(index + 1).ok_or("这里没有相邻片段")?;
         if a.audio != b.audio
             || a.source != b.source
+            || a.crop != b.crop
             || a.speed != b.speed
             || (a.start + a.duration - b.start).abs() > 1e-6
         {
@@ -60,6 +61,9 @@ impl Project {
         freeze_source(&source.video, &video, at, duration, fps)?;
         let mut still = probe(&video).map_err(|e| format!("未能读取该处的定格画面 · {e}"))?;
         still.kind.clone_from(&source.kind);
+        // A still can also be inserted again from the library. Its source
+        // must retain the original occurrence's framing on its own.
+        still.crop = Some(self.segment_scene(segment).crop);
         if let Some(camera) = source.camera.as_ref().filter(|_| self.show_camera) {
             let dest = stage.path().join("camera.mov");
             freeze_source(camera, &dest, at, duration, fps)?;
@@ -80,6 +84,7 @@ impl Project {
         let mut order: Vec<_> = changed.segments.iter().cloned().enumerate().collect();
         let end = changed.duration();
         let added = Segment {
+            crop: still.crop,
             audio: Default::default(),
             source: changed.sources.len(),
             start: 0.,

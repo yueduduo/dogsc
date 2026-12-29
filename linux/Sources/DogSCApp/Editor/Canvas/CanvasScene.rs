@@ -131,6 +131,22 @@ pub fn apply_mac_defaults(p: &mut Project) {
     };
 }
 
+pub(crate) fn valid_crop([x, y, w, h]: [f64; 4]) -> bool {
+    x >= 0. && y >= 0. && w >= 0.02 && h >= 0.02 && x + w <= 1. + 1e-8 && y + h <= 1. + 1e-8
+}
+
+impl Project {
+    pub(crate) fn segment_scene(&self, segment: &crate::project::Segment) -> Scene {
+        let mut scene = self.scene.clone();
+        if let Some(crop) = segment
+            .crop
+            .or_else(|| self.sources.get(segment.source).and_then(|s| s.crop))
+        {
+            scene.crop = crop;
+        }
+        scene
+    }
+}
 impl Scene {
     pub fn validate(&self, root: &Path) -> Result<()> {
         if self.aspect != "original" && self.ratio().is_none() {
@@ -148,13 +164,7 @@ impl Scene {
         {
             return Err("请检查景深、暗角与镜头质感".into());
         }
-        let [x, y, w, h] = self.crop;
-        if !(x >= 0.
-            && y >= 0.
-            && w >= 0.02
-            && h >= 0.02
-            && x + w <= 1. + 1e-8
-            && y + h <= 1. + 1e-8
+        if !(valid_crop(self.crop)
             && (0.1..=4.).contains(&self.content_scale)
             && (0.0..=1.).contains(&self.content_x)
             && (0.0..=1.).contains(&self.content_y))
@@ -307,11 +317,12 @@ impl Scene {
 /// Visible source coordinates for preview, focus clicks and mask drawing.
 /// Do not transform stored click or mask positions when a crop changes.
 pub fn source_view(p: &Project, source: &Source, at: f64) -> Rect {
-    if p.scene.crop == [0., 0., 1., 1.] {
+    let scene = p.segment_scene(&p.segments[p.locate(at).0]);
+    if scene.crop == [0., 0., 1., 1.] {
         let (x, y, k) = crate::motion::zoom_at(p, at);
         return (x, y, 1. / k, 1. / k);
     }
-    let (x, y, w, h) = p.scene.normalized_crop(source);
+    let (x, y, w, h) = scene.normalized_crop(source);
     if w <= 0. || h <= 0. {
         return (x, y, 0., 0.);
     }
@@ -320,18 +331,32 @@ pub fn source_view(p: &Project, source: &Source, at: f64) -> Rect {
     };
     // Only the active shot and its neighbours affect the interpolation.
     let mut zooms = p.zooms[i.saturating_sub(1)..(i + 2).min(p.zooms.len())].to_vec();
-    p.scene.crop_zooms(source, &mut zooms);
+    scene.crop_zooms(source, &mut zooms);
     let (u, v, k) = crate::motion::zoom_at_with(&zooms, at);
     (x + u * w, y + v * h, w / k, h / k)
 }
 
-/// The native aspect fits inside the first source's padded pixel envelope.
-/// Every clip shares this canvas, even when later recordings differ in size.
+/// Padding lives inside the cropped primary screen. The aspect must stay
+/// stable when dragging the padding control or crossing a cut.
 pub fn canvas_size(p: &Project) -> (f64, f64) {
+    let source = &p.sources[0];
+    let [_, _, w, h] = p.scene.crop;
+    fit_canvas(
+        p,
+        (w * source.width as f64).max(2.),
+        (h * source.height as f64).max(2.),
+    )
+}
+
+/// Legacy CLI exports include padding in the output pixel dimensions.
+pub(crate) fn cli_canvas_size(p: &Project) -> (f64, f64) {
     let source = &p.sources[0];
     let pad = 2. * f64::from(p.padding);
     let (_, _, w, h) = p.scene.crop_pixels(source);
     let (w, h) = (f64::from(w.max(2)) + pad, f64::from(h.max(2)) + pad);
+    fit_canvas(p, w, h)
+}
+fn fit_canvas(p: &Project, w: f64, h: f64) -> (f64, f64) {
     match p.scene.ratio() {
         Some(r) => (w.min(h * r), h.min(w / r)),
         None => (w, h),
@@ -381,13 +406,32 @@ fn frame_insets(scene: &Scene, canvas: Rect, screen: Rect) -> (f64, f64) {
 
 /// Return (canvas, uncropped screen) in the coordinate space of the viewport.
 pub fn geometry(p: &Project, source: &Source, width: f64, height: f64) -> (Rect, Rect) {
-    let (cw, ch) = canvas_size(p);
+    geometry_with_scene(p, source, &p.scene, width, height)
+}
+
+pub(crate) fn geometry_with_scene(
+    p: &Project,
+    source: &Source,
+    scene: &Scene,
+    width: f64,
+    height: f64,
+) -> (Rect, Rect) {
+    geometry_in_canvas(p, source, scene, width, height, canvas_size(p))
+}
+pub(crate) fn geometry_in_canvas(
+    p: &Project,
+    source: &Source,
+    scene: &Scene,
+    width: f64,
+    height: f64,
+    (cw, ch): (f64, f64),
+) -> (Rect, Rect) {
     let fit = (width / cw).min(height / ch);
     let centered = |w: f64, h: f64| ((width - w) * 0.5, (height - h) * 0.5, w, h);
     let canvas = centered(cw * fit, ch * fit);
     // An extreme fixed ratio can be narrower than the requested margin.
     let pad = (2. * f64::from(p.padding)).min((cw.min(ch) - 2.).max(0.));
-    let (_, _, sw, sh) = p.scene.crop_pixels(source);
+    let (_, _, sw, sh) = scene.crop_pixels(source);
     let (w, h) = (f64::from(sw.max(2)), f64::from(sh.max(2)));
     let fit_screen = |toolbar: f64, bezel: f64| {
         let scale = (((cw - pad) * fit - 2. * bezel) / w)
@@ -397,11 +441,11 @@ pub fn geometry(p: &Project, source: &Source, width: f64, height: f64) -> (Rect,
         rect
     };
     let mut screen = fit_screen(0., 0.);
-    if p.scene.frame != "none" {
+    if scene.frame != "none" {
         // Insets depend on the fitted content size. Each pass contracts by
         // at least 4x, including very thin screens and heavily padded canvases.
         for _ in 0..8 {
-            let (toolbar, bezel) = frame_insets(&p.scene, canvas, screen);
+            let (toolbar, bezel) = frame_insets(scene, canvas, screen);
             let next = fit_screen(toolbar, bezel);
             if next == screen {
                 break;
@@ -409,9 +453,9 @@ pub fn geometry(p: &Project, source: &Source, width: f64, height: f64) -> (Rect,
             screen = next;
         }
     }
-    let k = p.scene.content_scale;
-    screen.0 = canvas.0 + canvas.2 * p.scene.content_x - screen.2 * k * 0.5;
-    screen.1 = canvas.1 + canvas.3 * p.scene.content_y + (screen.1 - height * 0.5) * k;
+    let k = scene.content_scale;
+    screen.0 = canvas.0 + canvas.2 * scene.content_x - screen.2 * k * 0.5;
+    screen.1 = canvas.1 + canvas.3 * scene.content_y + (screen.1 - height * 0.5) * k;
     screen.2 *= k;
     screen.3 *= k;
     (canvas, screen)
@@ -991,7 +1035,14 @@ mod tests {
     fn native_canvas_and_camera_fit_all_aspects() {
         let mut p = demo();
         p.padding = 10;
-        let (canvas, screen) = geometry(&p, &p.sources[0], 680., 500.);
+        assert_eq!(canvas_size(&p), (320., 180.));
+        assert_eq!(cli_canvas_size(&p), (340., 200.));
+        let (native, inside) = geometry(&p, &p.sources[0], 640., 360.);
+        assert_eq!(native, (0., 0., 640., 360.));
+        assert_eq!(inside.1, 20.);
+        assert_eq!(inside.3, 320.);
+        let (canvas, screen) =
+            geometry_in_canvas(&p, &p.sources[0], &p.scene, 680., 500., cli_canvas_size(&p));
         assert_eq!(canvas, (0., 50., 680., 400.));
         assert_eq!(screen, (20., 70., 640., 360.));
         p.scene.camera_x = 1.;

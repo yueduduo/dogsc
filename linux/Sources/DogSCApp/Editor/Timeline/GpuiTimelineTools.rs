@@ -27,15 +27,52 @@ impl Workspace {
         let t = &self.timeline;
         let edit = !t.locks.contains(&Track::Clip);
         use Command as C;
+        let deletion = |lane, i, label: &str, enabled| {
+            if let Some(group) = t
+                .multiple
+                .as_ref()
+                .filter(|s| s.len() > 1 && s.contains((lane, i)))
+            {
+                item(
+                    format!("删除所选 {} 个片段", group.len()),
+                    "D",
+                    C::DeleteGroup,
+                    group.can_delete(p, &t.locks),
+                )
+            } else {
+                item(label, "D", C::Delete, enabled)
+            }
+        };
         match menu {
             Menu::Primary(i) if i < p.segments.len() => {
                 let start = main::start_of(p, i);
                 let end = start + p.segments[i].length();
                 let inside = edit && self.position > start + 1e-6 && self.position < end - 1e-6;
-                let copied = matches!(t.clipboard, Some(Selection::Clip(_)));
+                let copied = matches!(
+                    t.clipboard.as_ref().and_then(Clipboard::single),
+                    Some(Selection::Clip(_))
+                );
+                let group = t
+                    .multiple
+                    .as_ref()
+                    .filter(|s| s.len() > 1 && s.contains((Track::Clip, i)));
                 let mut rows = vec![
-                    item("复制片段", "Ctrl+C", C::Copy, true),
-                    item("制作副本", "Ctrl+D", C::Duplicate, edit),
+                    item(
+                        if group.is_some() {
+                            "复制所选片段"
+                        } else {
+                            "复制片段"
+                        },
+                        "Ctrl+C",
+                        C::Copy,
+                        true,
+                    ),
+                    item(
+                        "制作副本",
+                        "Ctrl+D",
+                        C::Duplicate,
+                        edit && group.is_none_or(|s| !s.locked(&t.locks)),
+                    ),
                     item("粘贴片段", "Ctrl+V", C::Paste, t.clipboard.is_some()),
                     item(
                         if copied {
@@ -93,10 +130,10 @@ impl Workspace {
                     rows.push(item(title, "", C::Repair(boundary), edit));
                 }
                 rows.push(Row::Rule);
-                rows.push(item(
+                rows.push(deletion(
+                    Track::Clip,
+                    i,
                     "删除主片段",
-                    "D",
-                    C::Delete,
                     edit && p.segments.len() > 1,
                 ));
                 rows
@@ -120,10 +157,10 @@ impl Workspace {
                 rows.push(Row::Item("按住 Ctrl 拖右端自由变速".into(), "", None));
                 rows
             }
-            Menu::Item(lane, _) => {
+            Menu::Item(lane, i) => {
                 let edit = !t.locks.contains(&lane);
                 let copied = matches!(
-                    (&t.clipboard, lane),
+                    (t.clipboard.as_ref().and_then(Clipboard::single), lane),
                     (Some(Selection::Motion(_)), Track::Motion)
                         | (Some(Selection::Video(_)), Track::Video)
                         | (Some(Selection::Zoom(_)), Track::Zoom)
@@ -131,13 +168,33 @@ impl Workspace {
                         | (Some(Selection::Sticker(_)), Track::Sticker)
                         | (Some(Selection::Mask(_)), Track::Mask)
                 );
+                let group = t
+                    .multiple
+                    .as_ref()
+                    .filter(|s| s.len() > 1 && s.contains((lane, i)));
                 vec![
-                    item("复制片段", "Ctrl+C", C::Copy, true),
-                    item("制作副本", "Ctrl+D", C::Duplicate, edit),
+                    item(
+                        if group.is_some() {
+                            "复制所选片段"
+                        } else {
+                            "复制片段"
+                        },
+                        "Ctrl+C",
+                        C::Copy,
+                        true,
+                    ),
+                    item(
+                        "制作副本",
+                        "Ctrl+D",
+                        C::Duplicate,
+                        edit && group.is_none_or(|s| !s.locked(&t.locks)),
+                    ),
                     item("粘贴片段", "Ctrl+V", C::Paste, t.clipboard.is_some()),
                     item("粘贴属性", "Ctrl+Shift+V", C::Attributes, copied && edit),
                     Row::Rule,
-                    item(
+                    deletion(
+                        lane,
+                        i,
                         match lane {
                             Track::Zoom => "删除缩放动画",
                             Track::Motion => "删除动画",
@@ -146,8 +203,6 @@ impl Workspace {
                             Track::Mask => "删除遮罩",
                             _ => "删除叠加片段",
                         },
-                        "D",
-                        C::Delete,
                         edit,
                     ),
                 ]
@@ -190,10 +245,13 @@ impl Workspace {
             )],
             Menu::Keys => [
                 ("分割", "S"),
+                ("专注预览", "Ctrl+Shift+F"),
+                ("上一个或下一个切点", "↑ / ↓"),
+                ("前后移动 5 帧", "Shift+← / →"),
                 ("删除", "D"),
                 ("标记", "M"),
                 ("删除前侧或后侧", "Q / W"),
-                ("复制、粘贴", "Ctrl+C / V"),
+                ("剪切、复制、粘贴", "Ctrl+X / C / V"),
                 ("制作副本", "Ctrl+D"),
                 ("粘贴属性", "Ctrl+Shift+V"),
                 ("撤销、重做", "Ctrl+Z / Shift+Z"),
@@ -204,6 +262,12 @@ impl Workspace {
                 ("恢复轨高", "双击左侧轨道分隔线"),
                 ("拖动主片段排序", "Shift+拖动"),
                 ("拖动右端变速", "Ctrl+拖动"),
+                ("逐个增减选择", "Ctrl+点击"),
+                ("连续选择", "Shift+点击"),
+                ("框选片段", "拖动轨道空白处"),
+                ("成组移动", "拖动已多选的片段"),
+                ("选取主轨区间", "Shift+拖动时间尺"),
+                ("全选可编辑片段", "Ctrl+A"),
                 ("取消编辑", "Esc"),
             ]
             .into_iter()
@@ -229,6 +293,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .occlude()
+            .max_h(ui(538.))
+            .overflow_y_scroll()
             .p(ui(4.))
             .rounded(ui(10.))
             .shadow_lg()
@@ -257,6 +323,7 @@ impl Workspace {
             };
             let mut button = div()
                 .id(("timeline-action", i))
+                .flex_none()
                 .group("menu-row")
                 .flex()
                 .items_center()
@@ -275,7 +342,22 @@ impl Workspace {
                     .hover(move |s| s.bg(rgb(p.blue)).text_color(rgb(hover_color)))
                     .on_click(cx.listener(move |e, _, _, cx| {
                         if let Menu::Item(lane, i) = menu {
-                            e.tab(tab(lane), Some(i));
+                            let member = e
+                                .timeline
+                                .multiple
+                                .as_ref()
+                                .is_some_and(|s| s.len() > 1 && s.contains((lane, i)));
+                            if !member
+                                || !matches!(
+                                    cmd,
+                                    Command::Copy
+                                        | Command::Duplicate
+                                        | Command::Attributes
+                                        | Command::DeleteGroup
+                                )
+                            {
+                                e.tab(tab(lane), Some(i));
+                            }
                         }
                         e.timeline_command(cmd, target, position);
                         cx.stop_propagation();
@@ -457,9 +539,14 @@ impl Workspace {
             && source - clip.start > 1e-6
             && clip.start + clip.duration - source > 1e-6;
         let active = track(self.active);
-        let delete = !t.locks.contains(&active)
-            && (self.selected.is_some()
-                || active == Track::Clip && self.project.segments.len() > 1);
+        let delete = t.multiple.as_ref().map_or_else(
+            || {
+                !t.locks.contains(&active)
+                    && (self.selected.is_some()
+                        || active == Track::Clip && self.project.segments.len() > 1)
+            },
+            |s| s.can_delete(&self.project, &t.locks),
+        );
         let zoomed = t.view.span < 1.;
         let mut bar = div()
             .flex()
@@ -512,7 +599,11 @@ impl Workspace {
             ))
             .child(button(
                 "timeline-trash",
-                "删除 · D",
+                if t.multiple.as_ref().is_some_and(|s| s.len() > 1) {
+                    "删除所选片段 · D"
+                } else {
+                    "删除 · D"
+                },
                 C::Delete,
                 false,
                 delete,
@@ -575,7 +666,14 @@ impl Workspace {
                     .truncate()
                     .text_size(ui(10.))
                     .text_color(rgb(if t.voice.is_some() { 0xdb4132 } else { p.muted }))
-                    .child(self.status.clone()),
+                    .child(if self.status.is_empty() {
+                        t.visible_selection()
+                            .filter(|s| s.len() > 1)
+                            .map(|s| format!("已选 {} 个片段", s.len()))
+                            .unwrap_or_default()
+                    } else {
+                        self.status.clone()
+                    }),
             );
         if f32::from(window.viewport_size().width) >= 700. * self.layout.zoom {
             bar = bar

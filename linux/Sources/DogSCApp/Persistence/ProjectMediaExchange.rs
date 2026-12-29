@@ -5,6 +5,13 @@ impl Project {
         Ok(source)
     }
 
+    /// A newly imported movie starts with its own full frame. The primary
+    /// recording alone follows the canvas crop in newly created projects.
+    pub(crate) fn copy_additional_video(root: &Path, mut source: Source) -> Result<Source> {
+        source.crop.get_or_insert([0., 0., 1., 1.]);
+        Self::copy_video(root, source)
+    }
+
     pub(crate) fn copy_media(root: &Path, path: &Path) -> Result<PathBuf> {
         let dir = root.join("media");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -110,8 +117,9 @@ impl Project {
         {
             return self.append_project(Self::load(path)?);
         }
-        let source = Self::copy_video(&self.root, probe(path)?)?;
+        let source = Self::copy_additional_video(&self.root, probe(path)?)?;
         self.segments.push(Segment {
+            crop: None,
             audio: Default::default(),
             source: self.sources.len(),
             start: 0.,
@@ -129,9 +137,6 @@ impl Project {
         let root = self.root.canonicalize().map_err(|e| e.to_string())?;
         if root == other.root {
             return Err("不能将当前工程追加到自身".into());
-        }
-        if other.scene.crop != [0., 0., 1., 1.] && other.scene.crop != self.scene.crop {
-            return Err("两工程裁切范围不同。请先统一裁切，避免显示原先隐藏的区域".into());
         }
         // A clip inherits from the original project's mixer. Freeze only
         // differing values, and never bypass a muted destination on import.
@@ -219,6 +224,11 @@ impl Project {
 
     pub(crate) fn join_timeline(&mut self, mut other: Project) {
         let offset = self.duration();
+        // Preserve the old primary recording's framing (and that of legacy
+        // sources inheriting it) on both project imports and recovered takes.
+        for source in &mut other.sources {
+            source.crop.get_or_insert(other.scene.crop);
+        }
         for segment in &mut other.segments {
             segment.source += self.sources.len();
         }

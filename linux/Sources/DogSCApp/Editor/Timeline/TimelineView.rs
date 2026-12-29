@@ -4,6 +4,10 @@ use super::*;
 pub(crate) mod prerender;
 #[path = "TimelinePrimaryEditing.rs"]
 pub(crate) mod primary_editing;
+#[path = "EditorTimelineRulerSelection.rs"]
+mod ruler_selection;
+#[path = "EditorTimelineMultiSelection.rs"]
+pub(crate) mod selection;
 
 // EditorTimelineLabelMetrics, at the same 0.75 scale as the editor chrome.
 pub(crate) const UNIT: f64 = 0.75;
@@ -1128,6 +1132,7 @@ impl Editor {
 /// widget is needed to render a frame, so hit testing works at any DPI.
 pub(crate) struct TimelinePaint<'a> {
     pub(crate) project: &'a Project,
+    pub(crate) multiple: Option<&'a selection::MultiSelection>,
     pub(crate) active: Tab,
     pub(crate) selected: Option<usize>,
     pub(crate) position: f64,
@@ -1148,6 +1153,7 @@ impl<'a> TimelinePaint<'a> {
     fn from_editor(e: &Editor, project: &'a Project) -> Self {
         Self {
             project,
+            multiple: None,
             active: e.active,
             selected: e.selected,
             position: e.position,
@@ -1347,7 +1353,7 @@ impl<'a> TimelinePaint<'a> {
             if x > width || x + length < 0. {
                 return;
             }
-            let selected = self.active == tab && self.selected == Some(i);
+            let selected = self.picked(tab, i);
             let label_color = if selected { 0xffffff } else { ink };
             let gap = UNIT.min((length - UNIT) / 2.);
             let face = (x + gap, mid - h / 2., length - 2. * gap, h);
@@ -1357,8 +1363,7 @@ impl<'a> TimelinePaint<'a> {
             }
             let left = x.max(0.);
             let visible = (x + length).min(width) - left;
-            if selected {
-                fill(cr, (x, RULER_HEIGHT - 1.25, length, 1.75), ACCENT, 0.875);
+            if selected && self.multiple.is_none_or(|s| s.len() == 1) {
                 grips(cr, face.0, face.2, mid, h, false);
             }
             if tab == Tab::Zoom {
@@ -1526,7 +1531,11 @@ impl<'a> TimelinePaint<'a> {
             if x + size < 0. {
                 continue;
             }
-            let active = i == current && self.active == Tab::Clip;
+            let active = self
+                .multiple
+                .map_or(i == current && self.active == Tab::Clip, |s| {
+                    s.contains((Tab::Clip, i))
+                });
             let radius = 6. * UNIT;
             let _ = cr.save();
             rounded(cr, (x, 0., size, band_height), radius);
@@ -1575,7 +1584,13 @@ impl<'a> TimelinePaint<'a> {
                         band_height - film_height,
                     ),
                     width,
-                    dark,
+                    if active {
+                        (ACCENT, 0xf2f8ff)
+                    } else if dark {
+                        (0x414754, 0xc2c8d4)
+                    } else {
+                        (0xebeced, 0x737987)
+                    },
                 );
             }
             film_badges(cr, x.max(0.), (x + size).min(width), i, clip.length());
@@ -1588,23 +1603,13 @@ impl<'a> TimelinePaint<'a> {
                 }
             }
             let _ = cr.restore();
-            if active {
+            if active && self.multiple.is_none_or(|s| s.len() == 1) {
                 grips(cr, x, size, band_height / 2., band_height, true);
-                fill(
-                    cr,
-                    (
-                        x,
-                        RULER_HEIGHT - main_mid + band_height / 2. - 1.25,
-                        size,
-                        1.75,
-                    ),
-                    ACCENT,
-                    0.875,
-                );
             }
         }
         let _ = cr.restore();
         let _ = cr.restore();
+        self.ruler_selection(cr, ratio, offset);
         for m in &p.markers {
             fill(
                 cr,

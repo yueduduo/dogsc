@@ -4,6 +4,7 @@
 mod monitor;
 #[path = "WindowCapture.rs"]
 mod window;
+pub(crate) use monitor::microphone_level;
 pub use monitor::RecordingHealth;
 use regex::Regex;
 use std::{

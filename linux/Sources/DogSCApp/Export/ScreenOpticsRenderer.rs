@@ -113,7 +113,8 @@ impl Graph<'_> {
         };
         let mut decoder = Graph::new(
             self.project,
-            &Default::default(),
+            (self.width, self.height),
+            self.canvas_size,
             self.fps,
             self.work,
             self.layers,

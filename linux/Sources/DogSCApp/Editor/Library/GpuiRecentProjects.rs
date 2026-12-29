@@ -14,6 +14,9 @@ pub(super) struct State {
     projects: Option<Vec<Card>>,
     error: Option<String>,
     imported: HashSet<PathBuf>,
+    hovered: Option<usize>,
+    hover_generation: usize,
+    preview: Option<Arc<RenderImage>>,
 }
 
 struct Card {
@@ -22,6 +25,7 @@ struct Card {
     modified: String,
     video: Option<PathBuf>,
     thumbnail: Option<Arc<RenderImage>>,
+    duration: Option<f64>,
     current: bool,
 }
 
@@ -74,7 +78,18 @@ fn remember(file: &Path, root: PathBuf) -> io::Result<()> {
 }
 
 impl State {
+    fn stop_preview(&mut self, window: &Window) {
+        self.hovered = None;
+        self.hover_generation = self.hover_generation.wrapping_add(1);
+        if let Some(image) = self.preview.take() {
+            release_image(window, image);
+        }
+    }
+
     pub(super) fn release(&mut self, window: &Window) {
+        if self.hovered.is_some() {
+            self.stop_preview(window);
+        }
         if let Some(cards) = self.projects.take() {
             for image in cards.into_iter().filter_map(|card| card.thumbnail) {
                 release_image(window, image);
@@ -141,6 +156,7 @@ fn card(root: PathBuf, current: &Path) -> Card {
         modified,
         video,
         thumbnail: None,
+        duration: None,
     }
 }
 
@@ -237,9 +253,14 @@ pub(super) fn open(editor: &mut Workspace, _: &mut Window, cx: &mut Context<Work
         }
         // Keep the grid usable while decoding one thumbnail at a time.
         for (i, video) in videos {
-            let image = cx
+            let (image, duration) = cx
                 .background_executor()
-                .spawn(async move { inspector::library::thumbnail(&video) })
+                .spawn(async move {
+                    let duration = crate::project::probe(&video)
+                        .ok()
+                        .map(|source| source.duration);
+                    (inspector::library::thumbnail(&video), duration)
+                })
                 .await;
             if !weak
                 .update(cx, |e, cx| {
@@ -254,6 +275,7 @@ pub(super) fn open(editor: &mut Workspace, _: &mut Window, cx: &mut Context<Work
                         .and_then(|list| list.get_mut(i))
                     {
                         card.thumbnail = image;
+                        card.duration = duration;
                         cx.notify();
                     }
                     true
@@ -299,9 +321,74 @@ fn open_card(e: &mut Workspace, root: &Path, cx: &mut Context<Workspace>) {
     cx.notify();
 }
 
+fn hover(
+    editor: &mut Workspace,
+    index: usize,
+    path: &Path,
+    inside: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let state = &mut editor.controls.recent;
+    if !inside && state.hovered != Some(index) {
+        return;
+    }
+    state.stop_preview(window);
+    cx.notify();
+    if !inside {
+        return;
+    }
+    state.hovered = Some(index);
+    let token = state.hover_generation;
+    let path = path.to_owned();
+    cx.spawn_in(window, async move |weak, cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(220))
+            .await;
+        let active = move |e: &Workspace| {
+            e.settings
+                && e.controls.menu == Menu::Recent
+                && e.controls.recent.hover_generation == token
+                && e.controls.recent.hovered == Some(index)
+        };
+        if !weak.update(cx, |e, _| active(e)).unwrap_or(false) {
+            return;
+        }
+        let receiver = inspector::library::preview_stream(path);
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let showing = weak
+                .update_in(cx, |e, w, cx| {
+                    if !active(e) {
+                        return false;
+                    }
+                    match receiver.try_recv() {
+                        Ok(image) => {
+                            if let Some(old) = e.controls.recent.preview.replace(image) {
+                                release_image(w, old);
+                            }
+                            cx.notify();
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return false,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !showing {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 fn tile(entry: &Card, index: usize, editor: &Workspace, cx: &Context<Workspace>) -> Stateful<Div> {
     let p = palette(editor.dark);
     let mut frame = div()
+        .relative()
         .flex_none()
         .w_full()
         .h(ui(77.))
@@ -311,10 +398,30 @@ fn tile(entry: &Card, index: usize, editor: &Workspace, cx: &Context<Workspace>)
         .flex()
         .items_center()
         .justify_center();
-    if let Some(image) = entry.thumbnail.clone() {
+    let state = &editor.controls.recent;
+    let preview = state
+        .preview
+        .as_ref()
+        .filter(|_| state.hovered == Some(index));
+    if let Some(image) = preview.or(entry.thumbnail.as_ref()).cloned() {
         frame = frame.child(img(image).size_full().object_fit(ObjectFit::Cover));
     } else {
         frame = frame.child(glyph("shelf-media", 18., p.muted));
+    }
+    if let Some(t) = entry.duration {
+        frame = frame.child(
+            div()
+                .absolute()
+                .bottom(ui(4.))
+                .right(ui(4.))
+                .rounded(ui(4.))
+                .px(ui(4.))
+                .text_size(ui(9.))
+                .line_height(ui(13.))
+                .bg(rgba(0x00000094))
+                .text_color(rgb(0xffffff))
+                .child(inspector::library::duration_label(t)),
+        );
     }
     let mut open = div()
         .id(("recent-open", index))
@@ -323,6 +430,11 @@ fn tile(entry: &Card, index: usize, editor: &Workspace, cx: &Context<Workspace>)
         .gap(ui(5.))
         .w_full()
         .child(frame)
+        .when_some(entry.video.clone(), |area, path| {
+            area.on_hover(
+                cx.listener(move |e, inside: &bool, w, cx| hover(e, index, &path, *inside, w, cx)),
+            )
+        })
         .child(
             div()
                 .truncate()
@@ -467,7 +579,7 @@ pub(super) fn panel(editor: &Workspace, cx: &Context<Workspace>) -> AnyElement {
             p.muted
         }))
         .child(state.error.clone().unwrap_or_else(|| {
-            "点击项目打开剪辑台。导入素材会添加原始录制到素材库，保留当前时间线。".to_owned()
+            "悬停预览原始录制。导入素材会添加到素材库，保留当前时间线。".to_owned()
         }));
     div()
         .absolute()

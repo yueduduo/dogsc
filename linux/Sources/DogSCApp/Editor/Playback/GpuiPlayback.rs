@@ -151,23 +151,18 @@ impl Workspace {
             Ok(b) => changed |= b,
             Err(e) => self.status = e,
         }
-        let key = (
-            view_time.to_bits(),
-            self.controls.guides,
-            self.controls.fast,
-            budget,
-        );
+        let guides = self.controls.guides && !self.mode.focused;
+        let key = (view_time.to_bits(), guides, self.controls.fast, budget);
         if !changed && player.rendered == Some(key) {
             return false;
         }
         player.rendered = Some(key);
-        if let Some(frame) = player.compose(
-            &self.project,
-            view_time,
-            self.controls.fast,
-            self.controls.guides,
-            budget,
-        ) {
+        let frame = if self.crop.is_some() {
+            player.raw_frame()
+        } else {
+            player.compose(&self.project, view_time, self.controls.fast, guides, budget)
+        };
+        if let Some(frame) = frame {
             if let Some(last) = self.frame.replace(frame) {
                 release_image(window, last);
             }
@@ -176,15 +171,33 @@ impl Workspace {
             changed
         }
     }
-    fn preview_bounds(&self, window: &Window) -> (f32, f32) {
+    pub(super) fn preview_bounds(&self, window: &Window) -> (f32, f32) {
         let s = self.monitor_size(window);
         let (w, h) = (f32::from(s.width), f32::from(s.height));
+        if let Some(d) = &self.crop {
+            let [mut cw, mut ch] = d.pixels.map(|v| v as f32);
+            if d.preview {
+                let rect = d.aligned();
+                cw *= rect[2] as f32;
+                ch *= rect[3] as f32;
+            }
+            let fit = ((w - 22.).max(1.) / cw).min((h - 22.).max(1.) / ch);
+            return (cw * fit, ch * fit);
+        }
         let (cw, ch) = scene::canvas_size(&self.project);
-        let scale = ((w - 32.).max(1.) / cw as f32).min((h - 27.).max(1.) / ch as f32);
+        let (x, y) = if self.mode.focused {
+            (24., 8.)
+        } else {
+            (32., 27.)
+        };
+        let scale = ((w - x).max(1.) / cw as f32).min((h - y).max(1.) / ch as f32);
         (cw as f32 * scale, ch as f32 * scale)
     }
     pub(super) fn monitor(&mut self, win: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let c = palette(self.dark);
+        if self.crop.is_some() {
+            return self.crop_monitor(win, cx);
+        }
+        let c = palette(self.dark || self.mode.focused);
         let (width, height) = self.preview_bounds(win);
         let mut picture = div()
             .relative()
@@ -210,7 +223,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .bg(rgb(c.bg))
-            .child(picture.child(self.motion_overlay(cx)))
+            .child(picture.when(!self.mode.focused, |b| b.child(self.motion_overlay(cx))))
             .into_any_element()
     }
 }
@@ -221,6 +234,18 @@ impl Player {
             .entry(path.to_owned())
             .or_insert_with(|| Pixbuf::from_file_at_scale(path, 1920, 1080, true).ok())
             .as_ref()
+    }
+    fn raw_frame(&self) -> Option<Arc<RenderImage>> {
+        let source = self.playback.frame(Role::Main)?;
+        // Use the native pixels up to 4K, independently of playback quality.
+        let scale = (4096. / f64::from(source.width().max(source.height()))).min(1.);
+        let w = (source.width() as f64 * scale).round().max(1.) as i32;
+        let h = (source.height() as f64 * scale).round().max(1.) as i32;
+        let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, w, h).ok()?;
+        let cr = cairo::Context::new(&surface).ok()?;
+        editor::blit_quality(&cr, &source, (0., 0., w.into(), h.into()), false);
+        drop(cr);
+        Self::texture(surface)
     }
     fn compose(
         &mut self,
@@ -237,9 +262,10 @@ impl Player {
         let factor = f64::from(budget) / cw.max(ch);
         let w = (cw * factor).round().max(1.) as i32;
         let h = (ch * factor).round().max(1.) as i32;
-        let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, w, h).ok()?;
+        let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, w, h).ok()?;
         let cr = cairo::Context::new(&surface).ok()?;
-        let (canvas, screen) = scene::geometry(p, src, w.into(), h.into());
+        let framing = p.segment_scene(&p.segments[idx]);
+        let (canvas, screen) = scene::geometry_with_scene(p, src, &framing, w.into(), h.into());
         let (x, y, width, height) = screen;
         let (left, top, sw, sh) = scene::source_view(p, src, t);
         let rect = (
@@ -292,6 +318,10 @@ impl Player {
             let _ = cr.stroke();
         }
         drop(cr);
+        Self::texture(surface)
+    }
+    fn texture(mut surface: cairo::ImageSurface) -> Option<Arc<RenderImage>> {
+        let (w, h) = (surface.width(), surface.height());
         let mut bytes = surface.data().ok()?.to_vec();
         for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel[3] = 255;

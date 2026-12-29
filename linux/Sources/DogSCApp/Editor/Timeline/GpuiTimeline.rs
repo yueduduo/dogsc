@@ -6,8 +6,9 @@ use crate::{
         clipboard::{self, Selection},
         thumbnails::Thumbnails,
         timeline::{
-            at_time, lanes, primary_editing as main, Action, Drag, Lane, TimelinePaint, View,
-            ACTION, EYE, INSET, LOCK, ROWS, RULER_HEIGHT,
+            at_time, lanes, primary_editing as main,
+            selection::{Marquee, MultiSelection},
+            Action, Drag, Lane, TimelinePaint, View, ACTION, EYE, INSET, LOCK, ROWS, RULER_HEIGHT,
         },
         Tab as Track,
     },
@@ -19,6 +20,13 @@ use std::cell::{Cell, RefCell};
 mod actions;
 #[path = "GpuiTimelineMedia.rs"]
 mod media;
+#[path = "TimelineReorderProjection.rs"]
+mod reorder;
+#[path = "GpuiTimelineSelection.rs"]
+mod selection;
+#[path = "EditorEffectTransfer.rs"]
+mod transfer;
+use transfer::Clipboard;
 #[path = "GpuiTimelineTools.rs"]
 mod tools;
 use tools::Menu;
@@ -56,6 +64,21 @@ fn tab(track: Track) -> Tab {
 
 #[derive(Clone, Copy)]
 enum Gesture {
+    Group(Drag),
+    Pick {
+        from: (f64, f64),
+        at: f64,
+        target: (Track, usize),
+        extend: bool,
+        toggle: bool,
+        drag: Option<Drag>,
+    },
+    Marquee {
+        from: (f64, f64),
+        additive: bool,
+        ruler: bool,
+        empty_lane: Option<Track>,
+    },
     Pan(f64, f64),
     Resize {
         lane: Track,
@@ -83,6 +106,8 @@ struct FrameKey {
     dark: bool,
     active: Tab,
     selected: Option<usize>,
+    multiple: Option<Arc<MultiSelection>>,
+    projected: Option<reorder::Movement>,
     view: View,
     scroll: f64,
     waves: bool,
@@ -114,6 +139,9 @@ struct ScrollBar {
 
 #[derive(Default)]
 pub(super) struct TimelineState {
+    multiple: Option<Arc<MultiSelection>>,
+    projection: Option<reorder::Projection>,
+    marquee: Option<Marquee>,
     bounds: Cell<Bounds<Pixels>>,
     ui_scale: Option<f32>,
     tiles: RefCell<Option<Thumbnails>>,
@@ -136,11 +164,25 @@ pub(super) struct TimelineState {
     waves_only: bool,
     hidden: Vec<Track>,
     locks: Vec<Track>,
-    clipboard: Option<Selection>,
+    clipboard: Option<Clipboard>,
     pub(super) skim: Option<f64>,
 }
 
 impl TimelineState {
+    pub(super) fn clear_selection(&mut self) {
+        self.multiple = None;
+        self.marquee = None;
+        self.projection = None;
+    }
+
+    fn visible_selection(&self) -> Option<&Arc<MultiSelection>> {
+        self.projection
+            .as_ref()
+            .map(|p| &p.selected)
+            .or_else(|| self.marquee.as_ref().map(|m| &m.selection))
+            .or(self.multiple.as_ref())
+    }
+
     fn magnification(&self) -> f64 {
         self.ui_scale.unwrap_or(1.) as f64
     }
@@ -210,6 +252,14 @@ impl TimelineState {
             self.waves_only = !self.waves_only;
         } else {
             toggle(&mut self.hidden, track);
+            if self.hidden.contains(&track)
+                && self
+                    .multiple
+                    .as_ref()
+                    .is_some_and(|s| !s.on(track).is_empty())
+            {
+                self.multiple = Some(Arc::default());
+            }
         }
     }
 
@@ -336,6 +386,8 @@ impl Workspace {
             dpi,
             dark: self.dark,
             active: self.active,
+            multiple: t.visible_selection().cloned(),
+            projected: t.projection.as_ref().map(|p| p.movement.clone()),
             view,
             scroll: t.scroll.get(),
             selected: if self.active == Tab::Clip {
@@ -359,7 +411,8 @@ impl Workspace {
         {
             let cr = cairo::Context::new(&surface).ok()?;
             let scene = TimelinePaint {
-                project: &self.project,
+                project: t.projection.as_ref().map_or(&self.project, |p| &p.project),
+                multiple: t.visible_selection().map(Arc::as_ref),
                 active: track(self.active),
                 selected: self.selected,
                 position: self.position,
@@ -496,6 +549,8 @@ impl Workspace {
         self.timeline.ui_scale = Some(self.layout.zoom);
         if self.timeline.gesture_revision != self.revision {
             self.timeline.gesture = None;
+            self.timeline.marquee = None;
+            self.timeline.projection = None;
             self.timeline.menu = None;
         }
         self.timeline
@@ -512,6 +567,7 @@ impl Workspace {
                         }
                     }
                     let _ = window.paint_image(bounds, Default::default(), frame, 0, false);
+                    editor.paint_marquee(window);
                     editor.paint_playhead(window);
                 }
             },
@@ -584,6 +640,8 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify();
         self.timeline.gesture = None;
+        self.timeline.marquee = None;
+        self.timeline.projection = None;
         self.timeline.skim = None;
         if self.playing {
             self.toggle_play();
@@ -670,6 +728,8 @@ impl Workspace {
         }
         let at = t.time(&self.project, x);
         let scale = t.scale(&self.project);
+        let ctrl = ev.modifiers.control || ev.modifiers.platform;
+        let shift = ev.modifiers.shift;
         if y < RULER_HEIGHT {
             if let Some((index, marker)) = self
                 .project
@@ -713,12 +773,32 @@ impl Workspace {
             }
             return;
         }
-        self.seek(at);
         if self.timeline.tool == 1 || ev.modifiers.alt {
+            self.seek(at);
             self.timeline_split();
             return;
         }
+        if y < RULER_HEIGHT && (shift || ctrl) {
+            self.timeline.gesture = Some(Gesture::Marquee {
+                from: (at, y),
+                additive: ctrl,
+                ruler: true,
+                empty_lane: None,
+            });
+            return;
+        }
         let Some(row) = row else {
+            if y >= RULER_HEIGHT {
+                self.timeline.gesture = Some(Gesture::Marquee {
+                    from: (at, y),
+                    additive: shift || ctrl,
+                    ruler: false,
+                    empty_lane: None,
+                });
+                return;
+            }
+            self.timeline.clear_selection();
+            self.seek(at);
             if ev.click_count >= 2 && y < RULER_HEIGHT {
                 self.timeline_mark();
             } else {
@@ -728,32 +808,50 @@ impl Workspace {
         };
         let lane = row.tab;
         let Some((index, start, end)) = at_time(&self.project, lane, at) else {
-            self.tab(tab(lane), None);
+            self.timeline.gesture = Some(Gesture::Marquee {
+                from: (at, y),
+                additive: shift || ctrl,
+                ruler: false,
+                empty_lane: Some(lane),
+            });
+            return;
+        };
+        let edge = (7. / scale).min((end - start) / 3.);
+        if self.timeline.locks.contains(&lane) {
+            if shift || ctrl {
+                self.status = "此轨道已锁定，请先解锁再多选。".into();
+                return;
+            }
+            self.tab(tab(lane), (lane != Track::Clip).then_some(index));
+            self.seek(at);
             self.timeline.gesture = Some(Gesture::Scrub);
             return;
-        };
-        self.tab(tab(lane), (lane != Track::Clip).then_some(index));
-        let t = &mut self.timeline;
-        let edge = (7. / scale).min((end - start) / 3.);
-        if t.locks.contains(&lane) {
-            t.gesture = Some(Gesture::Scrub);
-            return;
         }
-        let action = if at - start < edge {
-            Action::In
-        } else if end - at < edge && lane == Track::Clip && ev.modifiers.control {
-            Action::Speed(self.project.segments[index].duration)
+        let grouped = self
+            .timeline
+            .multiple
+            .as_ref()
+            .is_some_and(|s| s.len() > 1 && s.contains((lane, index)));
+        let action = if grouped && !ctrl {
+            Some(if lane == Track::Clip {
+                Action::Reorder
+            } else {
+                Action::Move
+            })
+        } else if at - start < edge {
+            Some(Action::In)
+        } else if end - at < edge && lane == Track::Clip && ctrl {
+            Some(Action::Speed(self.project.segments[index].duration))
         } else if end - at < edge {
-            Action::Out
+            Some(Action::Out)
         } else if lane != Track::Clip {
-            Action::Move
-        } else if ev.modifiers.shift {
-            Action::Reorder
+            Some(Action::Move)
+        } else if shift {
+            Some(Action::Reorder)
         } else {
-            t.gesture = Some(Gesture::Scrub);
-            return;
+            None
         };
-        t.gesture = Some(Gesture::Edit(Drag {
+        let drag = action.map(|action| Drag {
             index,
             tab: lane,
             action,
@@ -761,12 +859,59 @@ impl Workspace {
             end,
             press_time: at,
             delta: 0.,
-        }));
+        });
+        if shift || ctrl || grouped {
+            self.timeline.gesture = Some(Gesture::Pick {
+                from: (x, y),
+                at,
+                target: (lane, index),
+                extend: shift,
+                toggle: ctrl,
+                drag,
+            });
+        } else {
+            self.seek(at);
+            self.tab(tab(lane), (lane != Track::Clip).then_some(index));
+            self.timeline.gesture = Some(drag.map_or(Gesture::Scrub, Gesture::Edit));
+        }
     }
 
     fn track_update(&mut self, x: f64, y: f64) {
         let t = &mut self.timeline;
         match t.gesture {
+            Some(Gesture::Pick {
+                from,
+                at,
+                target,
+                drag,
+                ..
+            }) => {
+                if (x - from.0).hypot(y + t.scroll.get() - from.1) > 3. {
+                    if let Some(drag) = drag.filter(|d| {
+                        matches!(d.action, Action::Reorder | Action::Move)
+                            && t.multiple
+                                .as_ref()
+                                .is_some_and(|s| s.len() > 1 && s.contains(target))
+                    }) {
+                        t.gesture = Some(Gesture::Group(drag));
+                        self.update_group(drag, x);
+                        return;
+                    }
+                    self.seek(at);
+                    self.tab(tab(target.0), (target.0 != Track::Clip).then_some(target.1));
+                    self.timeline.gesture = Some(drag.map_or(Gesture::Scrub, Gesture::Edit));
+                    self.track_update(x, y);
+                }
+            }
+            Some(Gesture::Group(drag)) => self.update_group(drag, x),
+            Some(Gesture::Marquee {
+                from,
+                additive,
+                ruler,
+                ..
+            }) => {
+                self.move_marquee(from, (x, y), additive, ruler);
+            }
             Some(Gesture::Resize {
                 lane,
                 start,
@@ -833,6 +978,8 @@ impl Workspace {
     fn track_up(&mut self, ev: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.timeline.gesture_revision != self.revision {
             self.timeline.gesture = None;
+            self.timeline.marquee = None;
+            self.timeline.projection = None;
         }
         if self.timeline.gesture.is_none() {
             return;
@@ -841,8 +988,32 @@ impl Workspace {
         let (x, y) = self.timeline.local(ev.position);
         self.track_update(x, y);
         self.timeline.resizing = false;
-        let Some(Gesture::Edit(drag)) = self.timeline.gesture.take() else {
-            return;
+        let drag = match self.timeline.gesture.take() {
+            Some(Gesture::Group(_)) => {
+                self.commit_group();
+                return;
+            }
+            Some(Gesture::Pick {
+                target,
+                at,
+                extend,
+                toggle,
+                ..
+            }) => {
+                self.pick_clip(target, at, extend, toggle);
+                return;
+            }
+            Some(Gesture::Marquee {
+                from,
+                additive,
+                ruler,
+                empty_lane,
+            }) => {
+                self.finish_marquee(from.0, additive, ruler, empty_lane);
+                return;
+            }
+            Some(Gesture::Edit(drag)) => drag,
+            _ => return,
         };
         self.status.clear();
         if drag.delta.abs() * self.timeline.scale(&self.project) < 3. {

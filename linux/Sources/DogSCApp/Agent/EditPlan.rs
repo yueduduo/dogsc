@@ -7,6 +7,12 @@ use serde_json::json;
 
 #[path = "AgentClient.rs"]
 pub(crate) mod client;
+#[path = "AgentOperationLog.rs"]
+mod operation_log;
+#[path = "SpeechEditAnalysis.rs"]
+mod speech;
+pub(crate) use operation_log::OperationLog;
+pub(crate) use speech::{local_plan, retakes, wants_speech};
 
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 pub(crate) const AUTO: &str = r#"{"edits":[{"name":"zoom_auto","arguments":{}}]}"#;
@@ -21,10 +27,11 @@ pub(crate) struct Preview {
     pub project: Project,
     pub position: f64,
     pub changes: String,
+    pub log: OperationLog,
 }
 
 // Generated locally. Do not use model-supplied prose as the change summary.
-pub(crate) fn preview(mut draft: Project, mut at: f64, input: &str) -> Result<Preview> {
+pub(crate) fn preview(draft: &Project, at: f64, input: &str) -> Result<Preview> {
     if input.len() > MAX_BYTES {
         return Err("计划超过 256 KiB，请分次编辑".into());
     }
@@ -32,110 +39,7 @@ pub(crate) fn preview(mut draft: Project, mut at: f64, input: &str) -> Result<Pr
     if !(1..=64).contains(&plan.edits.len()) {
         return Err("计划需要 1–64 项编辑".into());
     }
-    let before = draft.duration();
-    let mut notes = Vec::new();
-    let mut cut = false;
-    for (i, edit) in plan.edits.into_iter().enumerate() {
-        match &edit {
-            Tool::TimelineCut { ranges } => {
-                if cut {
-                    return Err("请将剪切区间合并到同一个 timeline_cut 操作".into());
-                }
-                cut = true;
-                let mut removed = 0.0;
-                for r in ranges {
-                    removed += (at.min(r.end) - r.start).max(0.);
-                    notes.push(format!("剪掉 {:.3}–{:.3} 秒", r.start, r.end));
-                }
-                at = (at - removed).max(0.);
-            }
-            Tool::MarkerAdd { start, .. } => notes.push(format!("在 {start:.3} 秒添加标记")),
-            Tool::ZoomAuto {} => notes.push("依据本地点击重新生成自动缩放，保留手动缩放".into()),
-            Tool::ZoomAdd {
-                start, end, scale, ..
-            } => notes.push(format!(
-                "缩放 {start:.3}–{end:.3} 秒 · {}×",
-                scale.unwrap_or(1.6)
-            )),
-            Tool::HighlightAdd {
-                start, end, style, ..
-            } => {
-                let label = if style.as_deref() == Some("spotlight") {
-                    "聚光"
-                } else {
-                    "柔化"
-                };
-                notes.push(format!("{label} {start:.3}–{end:.3} 秒"));
-            }
-            Tool::SubtitlesSet { cues } => {
-                notes.push(format!(
-                    "全部替换字幕 · {} → {} 条",
-                    draft.cues.len(),
-                    cues.len()
-                ));
-            }
-            _ => return Err("计划只允许编辑操作".into()),
-        }
-        let old_zooms = matches!(edit, Tool::ZoomAuto {}).then(|| draft.zooms.clone());
-        apply_edit(&mut draft, edit).map_err(|e| format!("第 {} 项 · {e}", i + 1))?;
-        if old_zooms.as_ref() == Some(&draft.zooms) {
-            notes.pop();
-        }
-    }
-    if notes.is_empty() {
-        return Err("没有可应用的变化。自动缩放需有可用的点击数据".into());
-    }
-    let after = draft.duration();
-    Ok(Preview {
-        position: at.clamp(0., after),
-        changes: format!(
-            "成片 {before:.3} → {after:.3} 秒 · {} 段镜头 · {} 条字幕\n{}",
-            draft.zooms.len(),
-            draft.cues.len(),
-            notes.join("\n")
-        ),
-        project: draft,
-    })
-}
-
-/// Conservative, editable offline suggestion. Only remove complete isolated
-/// utterances. Keeping an adjacent duplicate's final take preserves corrections.
-pub(crate) fn retakes(p: &Project) -> Result<String> {
-    let normalize = |text: &str| {
-        text.lines()
-            .next()
-            .unwrap_or_default()
-            .trim_matches(|c: char| {
-                c.is_whitespace() || c.is_ascii_punctuation() || "，。！？…、".contains(c)
-            })
-            .to_lowercase()
-    };
-    let mut cues: Vec<_> = p.cues.iter().collect();
-    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
-    let mut ranges = vec![];
-    let mut previous_end: f64 = 0.;
-    for (i, cue) in cues.iter().enumerate() {
-        let overlap = cue.start < previous_end;
-        previous_end = previous_end.max(cue.end);
-        let next = cues.get(i + 1);
-        if overlap || next.is_some_and(|n| n.start < cue.end) {
-            continue;
-        }
-        let text = normalize(&cue.text);
-        let filler = matches!(
-            text.as_str(),
-            "嗯" | "呃" | "额" | "嗯嗯" | "uh" | "um" | "umm" | "erm"
-        );
-        let repeated = text.chars().count() >= 3
-            && next.is_some_and(|n| n.start - cue.end <= 1.5 && normalize(&n.text) == text);
-        if filler || repeated {
-            ranges.push(json!({"start":cue.start,"end":cue.end}));
-        }
-    }
-    if ranges.is_empty() {
-        return Err("未发现独立语气词或相邻重复句。可先识别或导入字幕".into());
-    }
-    Ok(json!({"edits":[{"name":"timeline_cut","arguments":{"ranges":ranges}}]}).to_string())
+    operation_log::evaluate(draft, at, plan.edits)
 }
 
 /// Build the exact request for copying or sending through the selected CLI.
@@ -266,7 +170,7 @@ mod tests {
             {"name":"timeline_cut","arguments":{"ranges":[{"start":3,"end":5},{"start":0,"end":1}]}},
             {"name":"zoom_auto","arguments":{}}
         ]}"#;
-        let result = preview(p.clone(), 4.5, raw).unwrap();
+        let result = preview(&p, 4.5, raw).unwrap();
         assert_eq!(p.duration(), 8.);
         assert_eq!(p.cues[0].text, "private-text");
         let q = result.project;
@@ -299,7 +203,7 @@ mod tests {
         ] {
             let raw = json!({"edits":[{"name":"marker_add","arguments":{"start":0}},invalid]})
                 .to_string();
-            assert!(preview(p.clone(), 0., &raw).is_err(), "{raw}");
+            assert!(preview(&p, 0., &raw).is_err(), "{raw}");
         }
         for raw in [
             "",
@@ -307,7 +211,7 @@ mod tests {
             r#"{"edits":[]}"#,
             r#"{"edits":[],"shell":"echo"}"#,
         ] {
-            assert!(preview(p.clone(), 0., raw).is_err());
+            assert!(preview(&p, 0., raw).is_err());
         }
         assert_eq!(p.markers.len(), 1);
         assert_eq!(p.duration(), 12.);
@@ -333,10 +237,14 @@ mod tests {
         })
         .collect();
         let code = retakes(&p).unwrap();
-        let result = preview(p, 8., &code).unwrap();
+        let result = preview(&p, 8., &code).unwrap();
         assert!((result.project.duration() - 10.6).abs() < 1e-6);
         assert_eq!(result.project.cues.len(), 4);
         assert_eq!(result.project.cues[0].text, "开始演示");
         assert_eq!(result.project.cues[1].text, "嗯，我们继续");
     }
 }
+
+#[cfg(test)]
+#[path = "../../../Tests/DogSCAppTests/SpeechEditAnalysisTests.rs"]
+mod speech_tests;

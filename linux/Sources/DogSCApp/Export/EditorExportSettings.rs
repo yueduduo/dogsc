@@ -2,13 +2,7 @@
 //! uses CRF, so the Swift delivery bitrates are only a size estimate.
 use super::*;
 
-pub(crate) const HEIGHTS: [(u32, &str); 4] =
-    [(0, "原始"), (1080, "1080p"), (1440, "1440p"), (2160, "4K")];
-pub(crate) const QUALITY: [(u32, &str, &str); 3] = [
-    (25, "体积优先", "文件更小，适合快速分享"),
-    (19, "高质量", "兼顾画质和文件大小"),
-    (14, "极致", "保留更多细节，文件更大"),
-];
+pub(crate) use crate::export::{dimensions, QUALITIES as QUALITY, RESOLUTIONS as HEIGHTS};
 
 pub(crate) fn quality(crf: u32) -> usize {
     match crf {
@@ -16,17 +10,6 @@ pub(crate) fn quality(crf: u32) -> usize {
         17..=22 => 1,
         _ => 0,
     }
-}
-
-pub(crate) fn dimensions(p: &Project, opts: &ExportOptions) -> (u32, u32) {
-    let (w, h) = crate::scene::canvas_size(p);
-    let scale = if opts.height == 0 {
-        1.
-    } else {
-        opts.height as f64 / h
-    };
-    let even = |v: f64| 2 * (v * 0.5).round().clamp(1., f64::from(u32::MAX / 2)) as u32;
-    (even(w * scale), even(h * scale))
 }
 
 pub(crate) fn rate(p: &Project, opts: &ExportOptions) -> u32 {

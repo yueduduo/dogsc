@@ -8,10 +8,12 @@ pub(super) enum Command {
     Redo,
     Split,
     Copy,
+    Cut,
     Paste,
     Duplicate,
     Attributes,
     Delete,
+    DeleteGroup,
     Mark,
     Ripple(bool),
     Overlay,
@@ -123,12 +125,29 @@ impl Workspace {
             let menu = self.timeline.menu.take().is_some();
             let gesture = self.timeline.gesture.take().is_some();
             if gesture {
+                self.timeline.marquee = None;
+                self.timeline.projection = None;
                 self.status.clear();
+            }
+            if !menu && !gesture && self.timeline.multiple.as_ref().is_some_and(|s| s.len() > 0) {
+                self.timeline.multiple = Some(Arc::default());
+                self.selected = None;
+                self.status.clear();
+                return true;
             }
             return menu || gesture;
         }
         let cmd = match (ctrl, key) {
+            (true, "a") => {
+                self.timeline.gesture = None;
+                self.timeline.marquee = None;
+                self.timeline.projection = None;
+                self.timeline.menu = None;
+                self.select_all_timeline();
+                return true;
+            }
             (true, "c") => Copy,
+            (true, "x") => Cut,
             (true, "v") if shift => Attributes,
             (true, "v") => Paste,
             (true, "d") => Duplicate,
@@ -151,6 +170,8 @@ impl Workspace {
     ) {
         self.timeline.menu = None;
         self.timeline.gesture = None;
+        self.timeline.marquee = None;
+        self.timeline.projection = None;
         let index = target.unwrap_or_else(|| self.index());
         if index >= self.project.segments.len() {
             self.status = "目标片段已变化，请重新选择。".into();
@@ -170,11 +191,42 @@ impl Workspace {
             Redo => self.redo(),
             Split => self.timeline_split(),
             Mark => self.timeline_mark(),
-            Copy | Duplicate => {
+            Copy | Cut | Duplicate => {
+                if target.is_none()
+                    && self
+                        .timeline
+                        .multiple
+                        .as_ref()
+                        .is_some_and(|s| s.len() == 0)
+                {
+                    self.status = "请先选择片段。".into();
+                    return;
+                }
+                if self.transfer_group(cmd, target) {
+                    return;
+                }
                 let copy = Selection::capture(&self.project, active, selected, index);
-                if matches!(cmd, Copy) {
-                    self.timeline.clipboard = Some(copy);
-                    self.status = "已复制片段 · Ctrl+V 粘贴".into();
+                if matches!(cmd, Cut | Copy) {
+                    if matches!(cmd, Cut) {
+                        let id = if active == Track::Clip {
+                            (active, index)
+                        } else if let Some(i) = selected.filter(|_| active != Track::Style) {
+                            (active, i)
+                        } else {
+                            self.status = "请先选择要剪切的片段。".into();
+                            return;
+                        };
+                        if !self.cut_items(&MultiSelection::single(id)) {
+                            return;
+                        }
+                    }
+                    self.timeline.clipboard = Some(Clipboard::Single(Box::new(copy)));
+                    self.status = if matches!(cmd, Cut) {
+                        "已剪切片段 · Ctrl+V 粘贴"
+                    } else {
+                        "已复制片段 · Ctrl+V 粘贴"
+                    }
+                    .into();
                 } else {
                     self.timeline_paste(copy, index);
                 }
@@ -184,14 +236,44 @@ impl Workspace {
                     self.status = "请先复制片段。".into();
                     return;
                 };
-                if matches!(cmd, Paste) {
-                    self.timeline_paste(item, index);
-                } else {
-                    self.edit(|p| item.transfer(p, active, selected.unwrap_or(index)));
+                match item {
+                    Clipboard::Single(item) if matches!(cmd, Paste) => {
+                        self.timeline_paste(*item, index)
+                    }
+                    Clipboard::Single(item) => {
+                        let group = self
+                            .timeline
+                            .multiple
+                            .clone()
+                            .filter(|s| target.is_none_or(|i| s.contains((Track::Clip, i))));
+                        let locks = self.timeline.locks.clone();
+                        if self.edit(|p| {
+                            if let Some(s) = &group {
+                                transfer::attributes(p, &item, s, &locks)
+                            } else if locks.contains(&active) {
+                                Err("请先解锁目标轨道。".into())
+                            } else {
+                                item.transfer(p, active, selected.unwrap_or(index))
+                            }
+                        }) {
+                            self.timeline.multiple = group;
+                        }
+                    }
+                    Clipboard::Group(items) if matches!(cmd, Paste) => self.place_group(&items, at),
+                    Clipboard::Group(_) => self.status = "粘贴属性需要先复制单个片段。".into(),
                 }
             }
-            Delete => {
-                if let Some(i) = selected {
+            Delete | DeleteGroup => {
+                if let Some(group) = self
+                    .timeline
+                    .multiple
+                    .clone()
+                    .filter(|_| target.is_none() || matches!(cmd, DeleteGroup))
+                {
+                    self.delete_selection(group);
+                } else if matches!(cmd, DeleteGroup) {
+                    self.status = "所选片段已变化，请重新选择。".into();
+                } else if let Some(i) = selected {
                     if self.edit(|p| delete_item(p, active, i)) {
                         self.tab(tab(active), None);
                     }

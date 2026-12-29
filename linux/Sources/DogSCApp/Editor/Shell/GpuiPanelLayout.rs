@@ -268,7 +268,17 @@ impl Workspace {
     }
     pub(super) fn monitor_size(&self, w: &Window) -> Size<Pixels> {
         let s = self.sections(w);
-        size(px(s.monitor), px(s.preview))
+        if self.mode.focused {
+            let viewport = w.viewport_size();
+            return size(
+                viewport.width / self.layout.zoom,
+                viewport.height / self.layout.zoom - px(BAR + 54.),
+            );
+        }
+        size(
+            px(s.monitor + if self.mode.wide.is_some() { RAIL } else { 0. }),
+            px(s.preview),
+        )
     }
     pub(super) fn timeline_height(&self, w: &Window) -> f32 {
         self.sections(w).timeline
@@ -294,6 +304,7 @@ impl Workspace {
         cx.notify();
     }
     pub(super) fn reset_panels(&mut self) {
+        self.mode.wide = None;
         self.layout.drag = None;
         self.left = true;
         self.right = true;
@@ -476,7 +487,7 @@ impl Workspace {
 }
 
 // A client-decorated GPUI window still needs native X11 resize requests.
-fn resize_edges(mut root: Div) -> Div {
+pub(super) fn resize_edges(mut root: Div) -> Div {
     use ResizeEdge::*;
     for edge in [
         Top,

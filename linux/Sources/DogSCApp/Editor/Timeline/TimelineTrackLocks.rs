@@ -6,7 +6,13 @@ impl Tab {
     pub(crate) fn changed(self, before: &Project, after: &Project) -> bool {
         match self {
             Self::Clip => {
-                before.segments != after.segments || before.scene.crop != after.scene.crop
+                before.segments != after.segments
+                    || before.scene.crop != after.scene.crop
+                    || before
+                        .sources
+                        .iter()
+                        .map(|s| s.crop)
+                        .ne(after.sources.iter().map(|s| s.crop))
             }
             Self::Subtitle => before.cues != after.cues || before.subtitle != after.subtitle,
             Self::Zoom => before.zooms != after.zooms,

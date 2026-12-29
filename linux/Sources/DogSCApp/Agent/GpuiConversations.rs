@@ -88,7 +88,8 @@ impl AssistantState {
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
         self.applied = None;
-        self.summary.clear();
+        self.report = Default::default();
+        self.visible_steps = 12;
         self.copied = None;
         self.expanded = false;
         self.options = false;

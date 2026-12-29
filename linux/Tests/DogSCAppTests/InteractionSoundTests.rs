@@ -39,6 +39,7 @@ fn edit_clock_repeat_suppression_and_movement() {
     };
     let mut p = Project::new(Default::default(), source);
     p.segments = vec![Segment {
+        crop: None,
         audio: Default::default(),
         source: 0,
         start: 0.5,

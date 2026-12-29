@@ -22,12 +22,17 @@ pub(crate) fn junction(p: &Project, boundary: usize) -> Option<Junction> {
         if a.source != b.source {
             return None;
         }
-        if (end - start).abs() < EPS && (a.speed - b.speed).abs() < EPS && a.audio == b.audio {
+        if (end - start).abs() < EPS
+            && (a.speed - b.speed).abs() < EPS
+            && a.audio == b.audio
+            && a.crop == b.crop
+        {
             return Some(Junction::Merge);
         }
     }
     (end - start > EPS).then_some({
         Junction::Restore(Segment {
+            crop: anchor.crop,
             source: anchor.source,
             start,
             duration: end - start,

@@ -348,6 +348,14 @@ pub fn run(bin: &OsStr, scale: f32) {
     assert!((2 * i32::from(start.0) + i32::from(t.px(358)) - i32::from(width)).abs() <= 1);
     assert!((2 * i32::from(start.1) + i32::from(t.px(102)) - i32::from(height)).abs() <= 1);
     t.snapshot("recorder");
+    // No PulseAudio socket in this sandbox. The empty device popover must
+    // stay usable at every scale and cannot enable a default input.
+    t.click(125, 28);
+    t.panel("empty microphone list", 358, 164);
+    t.click(251, 96);
+    t.panel("disabled microphone", 358, 164);
+    t.click(292, 96);
+    t.panel("setup", 358, 102);
     if start.0 < 361 && start.1 < 289 {
         // Keep the control strip outside the test crop on 1024x600 displays.
         t.con

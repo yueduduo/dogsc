@@ -253,3 +253,6 @@ fn zoom_diagram_uses_compact_labels_and_skips_exit_between_touching_shots() {
     assert!(path_y(std::slice::from_ref(&zoom)) > 14);
     assert!(path_y(&[zoom, next]) < 13);
 }
+
+#[path = "EditorTimelineRulerSelectionTests.rs"]
+mod ruler_bands;

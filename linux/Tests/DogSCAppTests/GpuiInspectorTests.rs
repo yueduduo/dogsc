@@ -111,7 +111,7 @@ fn project_media_deduplicates_source_and_decodes_a_local_movie() {
     assert_eq!(list[0].selection, Some((Tab::Clip, 0, 0.)));
     let thumb = thumbnail(&video).unwrap();
     let bytes = thumb.as_bytes(0).unwrap();
-    assert_eq!(bytes.len(), 176 * 108 * 4);
+    assert_eq!(bytes.len(), 320 * 200 * 4);
     assert!(bytes[0] < 10 && bytes[1] < 10 && bytes[2] > 240 && bytes[3] == 255);
     assert!(local_asset("Movie.MOV".into()).is_some_and(|v| v.kind == Kind::Video));
     assert!(local_asset("bad.js".into()).is_none());

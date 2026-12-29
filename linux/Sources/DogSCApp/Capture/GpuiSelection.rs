@@ -88,7 +88,12 @@ pub(super) fn shape(w: &Window, state: &Recorder, dims: Size<Pixels>) {
         }
         Page::Mic | Page::Camera | Page::Audio | Page::Targets | Page::Menu | Page::Quality => {
             card(0., 358., 56., 14.);
-            card(66., 312., height - 66., 14.);
+            card(
+                66.,
+                if state.page == Page::Mic { 290. } else { 312. },
+                height - 66.,
+                14.,
+            );
         }
         Page::Memo => {
             card(0., 300., 48., 14.);

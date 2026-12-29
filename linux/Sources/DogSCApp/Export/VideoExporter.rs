@@ -5,6 +5,10 @@ mod animation;
 mod audio;
 #[path = "CameraOverlay.rs"]
 mod camera;
+#[path = "ExportSettings.rs"]
+mod settings;
+pub use settings::VideoSettings;
+pub(crate) use settings::{dimensions, requested_dimensions, QUALITIES, RESOLUTIONS};
 #[path = "ScreenOpticsRenderer.rs"]
 pub(crate) mod optics;
 #[path = "ScreenMotion.rs"]
@@ -79,6 +83,7 @@ impl Default for ExportOptions {
 }
 
 struct Graph<'a> {
+    canvas_size: (f64, f64),
     project: &'a Project,
     fps: u32,
     width: u32,
@@ -156,25 +161,21 @@ fn ffmpeg() -> Command {
 impl<'a> Graph<'a> {
     fn new(
         project: &'a Project,
-        options: &ExportOptions,
+        (width, height): (u32, u32),
+        canvas_size: (f64, f64),
         fps: u32,
         work: &'a Path,
         layers: &'a Path,
         cancel: &'a AtomicBool,
     ) -> Self {
-        let (width, height) = scene::canvas_size(project);
-        let ratio = if options.height == 0 {
-            1.0
-        } else {
-            options.height as f64 / height
-        };
         let mut zooms = project.zooms.clone();
         zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
         Self {
             project,
+            canvas_size,
             fps,
-            width: even(width * ratio),
-            height: even(height * ratio),
+            width,
+            height,
             work,
             layers,
             cancel,
@@ -409,7 +410,7 @@ impl<'a> Graph<'a> {
             ));
             chain=format!("[basecursor{i}][{input}:v:0]overlay=x=0:y=0:format=rgb:alpha=premultiplied:repeatlast=1");
         }
-        let scene = &self.project.scene;
+        let scene = self.project.segment_scene(segment);
         let zooms = if scene.crop == [0., 0., 1., 1.] {
             std::borrow::Cow::Borrowed(self.zooms.as_slice())
         } else {
@@ -434,8 +435,15 @@ impl<'a> Graph<'a> {
         let source = &self.project.sources[segment.source];
         valid_image_size(self.width, self.height)?;
         valid_image_size(source.width, source.height)?;
-        let (_, screen) =
-            scene::geometry(self.project, source, self.width as f64, self.height as f64);
+        let scene = self.project.segment_scene(segment);
+        let (_, screen) = scene::geometry_in_canvas(
+            self.project,
+            source,
+            &scene,
+            self.width as f64,
+            self.height as f64,
+            self.canvas_size,
+        );
         let (w, h) = (even(screen.2), even(screen.3));
         valid_image_size(w, h)?;
         // A translated or scaled screen may extend outside the viewport.
@@ -680,6 +688,29 @@ pub fn export(
     progress: impl Fn(f64),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    render(project, output, options, progress, cancel, false)
+}
+
+/// Editor presets use the project's canvas ratio. Preserve the CLI's
+/// independent, explicit --height contract, including arbitrary heights.
+pub(crate) fn export_editor(
+    project: &Project,
+    output: &Path,
+    options: &ExportOptions,
+    progress: impl Fn(f64),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    render(project, output, options, progress, cancel, true)
+}
+
+fn render(
+    project: &Project,
+    output: &Path,
+    options: &ExportOptions,
+    progress: impl Fn(f64),
+    cancel: &AtomicBool,
+    editor_preset: bool,
+) -> Result<(), String> {
     project.validate()?;
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消导出。".into());
@@ -698,6 +729,22 @@ pub fn export(
         "hevc" => Some("libx265"),
         "aac" => None,
         _ => return Err("不支持的编码格式。".into()),
+    };
+    let canvas_size = if editor_preset {
+        scene::canvas_size(project)
+    } else {
+        scene::cli_canvas_size(project)
+    };
+    let output_size = if editor_preset {
+        dimensions(project, options)
+    } else {
+        let (width, height) = canvas_size;
+        let ratio = if options.height == 0 {
+            1.
+        } else {
+            options.height as f64 / height
+        };
+        (even(width * ratio), even(height * ratio))
     };
     let effects = crate::interaction::layer(project)?;
     let effects_path = effects.as_ref().map(|layer| layer.path());
@@ -748,7 +795,15 @@ pub fn export(
             .prefix("layers-")
             .tempdir_in(work)
             .map_err(|e| e.to_string())?;
-        let mut graph = Graph::new(project, options, fps, work, layers.path(), cancel);
+        let mut graph = Graph::new(
+            project,
+            output_size,
+            canvas_size,
+            fps,
+            work,
+            layers.path(),
+            cancel,
+        );
         let length = batch.end - batch.start;
         let lens_share = if encoder.is_some()
             && (project.scene.has_optics()
@@ -926,6 +981,7 @@ mod tests {
         project.sources[0].camera = Some(camera);
         project.segments = vec![
             Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 0,
                 start: 0.2,
@@ -933,6 +989,7 @@ mod tests {
                 speed: 1.0,
             },
             Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 1,
                 start: 0.2,
@@ -940,6 +997,7 @@ mod tests {
                 speed: 1.0,
             },
             Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 0,
                 start: 1.2,
@@ -1286,6 +1344,7 @@ mod tests {
             if codec == "aac" {
                 p.segments = vec![
                     Segment {
+                        crop: None,
                         audio: Default::default(),
                         source: 0,
                         start: 0.,
@@ -1441,6 +1500,7 @@ mod tests {
         let mut p = Project::new(root.into(), probe(&input).unwrap());
         p.segments = vec![
             Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 0,
                 start: 0.,
@@ -1519,6 +1579,7 @@ mod tests {
         let mut p = Project::new(root.into(), probe(&input).unwrap());
         p.segments = vec![
             Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 0,
                 start: 0.,
@@ -1605,6 +1666,7 @@ mod tests {
         let mut time = 0.0;
         for i in 0..100 {
             let s = Segment {
+                crop: None,
                 audio: Default::default(),
                 source: 0,
                 start: (i % 5) as f64 * 0.05,

@@ -4,6 +4,8 @@
 mod assistant;
 #[path = "../DesignSystem/GpuiControls.rs"]
 mod controls;
+#[path = "Canvas/EditorCropAspect.rs"]
+mod crop;
 #[path = "../Export/GpuiExport.rs"]
 mod export_view;
 #[path = "../DesignSystem/GpuiInput.rs"]
@@ -12,6 +14,8 @@ mod input;
 mod inspector;
 #[path = "Shell/GpuiPanelLayout.rs"]
 mod layout;
+#[path = "Shell/EditorMonitorViewMode.rs"]
+mod monitor_mode;
 use layout::{ui, zoom, Layout};
 #[path = "Playback/GpuiPlayback.rs"]
 mod playback;
@@ -100,6 +104,8 @@ fn palette(dark: bool) -> Palette {
 
 struct Workspace {
     layout: Layout,
+    mode: monitor_mode::MonitorMode,
+    crop: Option<crop::Crop>,
     project: Project,
     position: f64,
     playing: bool,
@@ -258,6 +264,8 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
                     selected: None,
                     left: true,
                     right: true,
+                    mode: Default::default(),
+                    crop: None,
                     settings: false,
                     status,
                     shown: None,
@@ -331,6 +339,8 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
 
 impl Workspace {
     fn tab(&mut self, tab: Tab, selected: Option<usize>) {
+        self.mode.wide = None;
+        self.timeline.clear_selection();
         self.active = tab;
         self.selected = selected;
         self.settings = false;
@@ -428,9 +438,13 @@ impl Workspace {
             .unwrap_or_else(|| "工程已保存".into());
     }
     fn replace_project(&mut self, draft: Project) -> ProjectResult<Project> {
+        if self.crop.is_some() {
+            return Err("请先完成或取消裁切".into());
+        }
         self.timeline.check_tracks(&self.project, &draft)?;
         draft.save()?;
         let old = std::mem::replace(&mut self.project, draft);
+        self.timeline.clear_selection();
         self.playing = false;
         self.revision = uuid::Uuid::new_v4().to_string();
         self.last_client = None;
@@ -490,7 +504,7 @@ impl Workspace {
                 value["live"] = json!(true);
                 return Ok(value);
             }
-            _ if self.export.visible || self.prompt.is_some() => {
+            _ if self.export.visible || self.prompt.is_some() || self.crop.is_some() => {
                 return Err("剪辑台正忙，请稍后重试".into())
             }
             Operation::Replace(draft) => {
@@ -550,7 +564,17 @@ impl Workspace {
             self.request_close(window, cx);
             return;
         }
+        if self.crop.is_some() {
+            self.crop_key(ev, window);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.export_key(key) || self.timeline_modal(key) {
+            cx.notify();
+            return;
+        }
+        if self.monitor_key(ev) {
             cx.notify();
             return;
         }
@@ -564,14 +588,6 @@ impl Workspace {
             "x" if mods.alt => self.begin_selected_export(),
             "z" if ctrl && !mods.shift => self.undo(),
             "z" | "y" if ctrl => self.redo(),
-            "space" => self.toggle_play(),
-            "home" => self.seek(0.),
-            "end" => self.seek(self.project.duration()),
-            "left" | "right" => {
-                let fps = self.project.sources[self.project.segments[self.index()].source].fps;
-                self.playing = false;
-                self.seek(self.position + if key == "left" { -1. } else { 1. } / fps.max(1.))
-            }
             _ => {
                 self.timeline_key(key, ctrl, mods.shift);
             }
@@ -610,7 +626,34 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _scale = self.layout.scale(window);
-        let c = palette(self.dark);
+        let c = palette(self.dark || self.mode.focused);
+        let mut root = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .font_family("Alibaba PuHuiTi 3.0")
+            .text_size(ui(12.))
+            .line_height(ui(18.))
+            .bg(rgb(c.panel))
+            .text_color(rgb(c.text))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::move_media_handle))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release_media_handle))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_media_handle))
+            .child(self.header(window, cx));
+        if self.mode.focused {
+            root = root
+                .child(self.monitor(window, cx))
+                .child(self.transport(window, cx));
+            return if window.is_maximized() || window.is_fullscreen() {
+                root
+            } else {
+                layout::resize_edges(root)
+            };
+        }
         let ai = self.active == Tab::Assistant;
         let rail_width = self.panel_width(window, false);
         let right_width = self.panel_width(window, true);
@@ -620,7 +663,9 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .child(self.rail(window, cx));
+            .when(self.mode.wide.is_none(), |bar| {
+                bar.child(self.rail(window, cx))
+            });
         if self.left {
             let panel = if ai {
                 self.assistant_panel(window, cx)
@@ -656,23 +701,14 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .border_l_1()
                     .border_color(rgb(c.line))
-                    .child(self.right_panel(window, cx)),
+                    .child(if self.crop.is_some() {
+                        self.crop_inspector(cx)
+                    } else {
+                        self.right_panel(window, cx)
+                    }),
             );
         }
-        let mut root = div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .font_family("Alibaba PuHuiTi 3.0")
-            .text_size(ui(12.))
-            .line_height(ui(18.))
-            .bg(rgb(c.panel))
-            .text_color(rgb(c.text))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .child(self.header(window, cx))
+        root = root
             .child(middle)
             .child(
                 div()
@@ -682,6 +718,9 @@ impl Render for Workspace {
                     .child(self.timeline_view(window, cx)),
             )
             .children(self.toast(window));
+        if self.crop.is_some() {
+            root = self.crop_overlays(root, window);
+        }
         root = self.with_dividers(root, window, cx);
         if self.settings {
             root = root.child(self.settings_menu(window, cx))

@@ -323,7 +323,7 @@ impl Assistant {
                     ),
                     _ => input,
                 };
-                let preview = plan::preview(project, at, &code).map(Box::new);
+                let preview = plan::preview(&project, at, &code).map(Box::new);
                 Ok(Update::Proposed(code, preview))
             };
             let _ = tx.send(prepare());

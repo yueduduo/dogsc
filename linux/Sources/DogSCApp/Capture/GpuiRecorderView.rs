@@ -1,6 +1,8 @@
 use super::*;
 #[path = "GpuiCamera.rs"]
 pub(super) mod camera;
+#[path = "RecorderConfigurationViews.rs"]
+mod configuration;
 #[path = "../Onboarding/GpuiFirstUseTour.rs"]
 mod tour;
 
@@ -11,6 +13,7 @@ enum Tap {
     Close,
     Record,
     Input(Page),
+    ToggleMic,
     Choose(usize),
     Device(usize),
     Pick(Picker),
@@ -86,7 +89,17 @@ impl Recorder {
                 }
             }
             Tap::Input(p) => {
-                if self.prefs.source_mode == 4 && p != Page::Mic {
+                if p == Page::Mic {
+                    self.show(
+                        if self.page == Page::Mic {
+                            Page::Setup
+                        } else {
+                            Page::Mic
+                        },
+                        w,
+                        cx,
+                    );
+                } else if self.prefs.source_mode == 4 {
                     if p == Page::Camera {
                         studio::toggle_mirror()
                     } else {
@@ -94,12 +107,22 @@ impl Recorder {
                     }
                 } else {
                     self.options = match p {
-                        Page::Mic => capture::audio_sources().0,
                         Page::Audio => capture::audio_sources().1,
                         _ => Self::cameras(),
                     };
                     self.show(p, w, cx);
                 }
+            }
+            Tap::ToggleMic => {
+                let next = if self.prefs.mic.is_some() {
+                    None
+                } else {
+                    let Some(device) = self.meter.preferred() else {
+                        return;
+                    };
+                    Some(device)
+                };
+                self.select_microphone(next, w, cx);
             }
             Tap::Choose(i) => {
                 if let Some(t) = self.targets.get(i).cloned() {
@@ -115,7 +138,6 @@ impl Recorder {
                     }
                 }
                 match self.page {
-                    Page::Mic => self.prefs.mic = option,
                     Page::Audio => self.prefs.system = option,
                     _ => self.prefs.camera = option,
                 }
@@ -275,7 +297,10 @@ impl Recorder {
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(wash)))
             .when(
-                !matches!(self.page, Page::Live | Page::Memo | Page::Script),
+                !matches!(
+                    self.page,
+                    Page::Live | Page::Memo | Page::Script | Page::Mic
+                ),
                 |button| button.tooltip(controls::tooltip(tip, self.dark)),
             )
             .on_click(cx.listener(move |s, _, w, cx| s.dispatch(tap, w, cx)))
@@ -358,7 +383,10 @@ impl Recorder {
             toolbar = toolbar.child(
                 self.button(base, name, Tap::Input(key), cx)
                     .size(px(44.))
-                    .child(glyph(icon, 18., if on { p.blue } else { p.muted })),
+                    .child(glyph(icon, 18., if on { p.blue } else { p.muted }))
+                    .when(key == Page::Mic && self.meter.monitoring(), |b| {
+                        b.gap(px(3.)).child(self.level_bars(12.))
+                    }),
             );
         }
         toolbar = toolbar
@@ -408,6 +436,8 @@ impl Recorder {
                     .child(glyph(icon, 15., p.blue))
                     .child(label),
             );
+        } else if self.page == Page::Mic {
+            layout = layout.child(self.microphone_view(cx));
         } else {
             layout = layout.child(self.menu(cx));
         }
@@ -418,7 +448,6 @@ impl Recorder {
         let title = match self.page {
             Page::Menu => "录制设置",
             Page::Quality => "文件与画质",
-            Page::Mic => "麦克风",
             Page::Camera => "摄像头画中画",
             Page::Audio => "系统声音",
             _ => MODES[self.prefs.source_mode as usize].2,
@@ -504,7 +533,6 @@ impl Recorder {
             }
             _ => {
                 let picked = match self.page {
-                    Page::Mic => &self.prefs.mic,
                     Page::Audio => &self.prefs.system,
                     _ => &self.prefs.camera,
                 };
@@ -623,24 +651,19 @@ impl Recorder {
                 .child(elapsed_label(s.elapsed())),
         );
         if !compact {
-            let mut meter = row().w(px(28.)).justify_center().gap(px(2.));
+            let mut meter = row().w(px(28.)).justify_center();
             if self.prefs.mic.is_some() && !h.microphone_interrupted {
-                for response in [0.62, 1., 0.8, 0.5] {
-                    let level = if s.paused() {
-                        0.
-                    } else {
-                        (h.microphone_level * response * 1.6).min(1.) as f32
-                    };
-                    meter = meter.child(
-                        div()
-                            .w(px(2.5))
-                            .h(px(2. + level * 11.))
-                            .rounded_full()
-                            .bg(rgb(p.blue)),
-                    );
-                }
+                meter = meter.child(self.level_bars(14.));
             } else {
-                meter = meter.child(glyph("mic-muted", 14., p.muted))
+                meter = meter.child(glyph(
+                    "mic-muted",
+                    14.,
+                    if h.microphone_interrupted {
+                        0xd64848
+                    } else {
+                        p.muted
+                    },
+                ))
             }
             bar = bar.child(meter).child(
                 self.button(

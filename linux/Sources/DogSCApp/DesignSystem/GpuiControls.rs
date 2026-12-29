@@ -232,7 +232,7 @@ fn draw_mark(cr: &cairo::Context, size: f64, iris: bool) {
     let _ = cr.fill();
 }
 
-fn button(
+pub(super) fn button(
     cx: &Context<Workspace>,
     dark: bool,
     id: impl Into<ElementId>,
@@ -392,7 +392,7 @@ fn trash(e: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) {
 
 impl Workspace {
     pub(super) fn header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let dark = self.dark;
+        let dark = self.dark || self.mode.focused;
         let p = palette(dark);
         let width = f32::from(window.viewport_size().width) / self.layout.zoom;
         let compact = width < 940.;
@@ -441,6 +441,20 @@ impl Workspace {
                     w.start_window_move();
                 }
             });
+        if self.mode.focused {
+            return div()
+                .relative()
+                .w_full()
+                .flex_none()
+                .h(ui(39.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(p.bg))
+                .child(title)
+                .child(div().absolute().left(ui(14.)).child(lights))
+                .into_any_element();
+        }
         let mut trash_button = div()
             .id("project-trash")
             .size(ui(26.))
@@ -527,7 +541,10 @@ impl Workspace {
                     "panel-left",
                     12.,
                     "显示素材栏",
-                    |e, _, _| e.left = true,
+                    |e, _, _| {
+                        e.mode.wide = None;
+                        e.left = true
+                    },
                 ))
             })
             .when(!self.right, |bar| {
@@ -537,7 +554,10 @@ impl Workspace {
                     "panel-right",
                     12.,
                     "显示检查器",
-                    |e, _, _| e.right = true,
+                    |e, _, _| {
+                        e.mode.wide = None;
+                        e.right = true
+                    },
                 ))
             })
             .child(
@@ -583,8 +603,8 @@ impl Workspace {
                     cx,
                     dark,
                     "export-config",
-                    "选择输出格式、分辨率和帧率",
-                    |e, _, _| e.open_export(),
+                    "导出偏好",
+                    Self::open_export_preferences,
                 )
                 .h(ui(25.))
                 .w(ui(if compact { 24. } else { 70. }))
@@ -592,12 +612,28 @@ impl Workspace {
                 .pl(ui(5.))
                 .gap(ui(4.))
                 .text_size(ui(10.))
+                .when(self.export_preferences_open(), |item| {
+                    item.bg(rgb(p.wash)).text_color(rgb(p.blue))
+                })
+                .when(self.exporting(), |item| item.opacity(0.55))
                 .child(glyph(
                     "bolt-circle",
                     14.,
-                    if dark { 0xcfd4db } else { 0x3c424b },
+                    if self.export_preferences_open() {
+                        p.blue
+                    } else if dark {
+                        0xcfd4db
+                    } else {
+                        0x3c424b
+                    },
                 ))
-                .when(!compact, |item| item.child("导出偏好")),
+                .when(!compact, |item| {
+                    item.child(if self.exporting() {
+                        "正在导出"
+                    } else {
+                        "导出偏好"
+                    })
+                }),
             )
             .child(
                 div()
@@ -632,7 +668,7 @@ impl Workspace {
         if !self.settings || self.controls.menu != Menu::Recent {
             self.controls.recent.release(window);
         }
-        let dark = self.dark;
+        let dark = self.dark || self.mode.focused;
         let p = palette(dark);
         let compact = f32::from(self.monitor_size(window).height) + 84. < 320.;
         let mut rail = div()
@@ -690,7 +726,10 @@ impl Workspace {
                                     .bg(rgb(p.blue)),
                             )
                     })
-                    .child(styled_glyph(name, 16., fg, selected))
+                    .child(
+                        styled_glyph(name, 16., fg, selected)
+                            .when(name == "shelf-media", |g| g.relative().top(ui(0.5))),
+                    )
                     .when(!compact, |item| item.child(label)),
             );
         }
@@ -707,7 +746,7 @@ impl Workspace {
             .when(recorder_title != "显示录制条", |item| {
                 item.bg(rgb(p.wash))
             })
-            .child(glyph("dot-circle", 13., p.blue));
+            .child(glyph("dot-circle", 13., p.blue).relative().top(ui(0.5)));
         if recorder_title == "正在选择录制范围" {
             record = record.opacity(0.55);
         } else {
@@ -774,7 +813,7 @@ fn ratio_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
 
 fn scrubber(e: &Workspace, kind: Slider, cx: &Context<Workspace>) -> Stateful<Div> {
     use std::{cell::Cell, rc::Rc};
-    let p = palette(e.dark);
+    let p = palette(e.dark || e.mode.focused);
     let volume = kind == Slider::Volume;
     let (id, label, ratio) = if volume {
         ("monitor-volume", "监听音量，仅影响预览", e.volume)
@@ -797,7 +836,7 @@ fn scrubber(e: &Workspace, kind: Slider, cx: &Context<Workspace>) -> Stateful<Di
         .w_full()
         .h(ui(if volume { 16. } else { 9. }))
         .cursor_pointer()
-        .tooltip(tooltip(label, e.dark))
+        .tooltip(tooltip(label, e.dark || e.mode.focused))
         .child(
             div()
                 .absolute()
@@ -869,7 +908,7 @@ impl Workspace {
         }
     }
 
-    fn monitor_step(&mut self, direction: f64) {
+    pub(super) fn monitor_step(&mut self, direction: f64) {
         if self.playing {
             self.toggle_play();
         }
@@ -883,7 +922,7 @@ impl Workspace {
     }
 
     fn playback_controls(&self, layout: MonitorLayout, cx: &Context<Self>) -> Div {
-        let dark = self.dark;
+        let dark = self.dark || self.mode.focused;
         let p = palette(dark);
         let playing = self.playing;
         let stacked = layout.wing < 165.;
@@ -1000,15 +1039,41 @@ impl Workspace {
                     ))
                     .when_some(layout.volume_track(), |bar, width| {
                         bar.child(scrubber(self, Slider::Volume, cx).w(ui(width)).mr(ui(3.5)))
+                    })
+                    .when(self.mode.focused, |bar| {
+                        bar.child(toolbar_button(
+                            cx,
+                            dark,
+                            "contract",
+                            13.,
+                            "退出专注预览  Esc",
+                            |e, _, _| e.toggle_focus(),
+                        ))
                     }),
             )
     }
 
     pub(super) fn transport(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let dark = self.dark;
+        if self.crop.is_some() {
+            return self.crop_transport(window, cx);
+        }
+        let dark = self.dark || self.mode.focused;
         let p = palette(dark);
         let layout = MonitorLayout::new(f32::from(self.monitor_size(window).width));
         let c = &self.controls;
+        if self.mode.focused {
+            return div()
+                .w_full()
+                .h(ui(54.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px(ui(14.))
+                .bg(rgb(p.bg))
+                .child(scrubber(self, Slider::Progress, cx))
+                .child(self.playback_controls(layout, cx))
+                .into_any_element();
+        }
         let mut quality = div()
             .flex_none()
             .flex()
@@ -1044,7 +1109,7 @@ impl Workspace {
         } else {
             &self.project.scene.aspect
         };
-        let expanded = !self.left && !self.right;
+        let expanded = self.mode.wide.is_some();
         let tools = div()
             .flex_none()
             .w_full()
@@ -1086,6 +1151,8 @@ impl Workspace {
                         "构图参考线，仅影响预览",
                         |e, _, _| e.controls.guides = !e.controls.guides,
                     )
+                    .relative()
+                    .left(ui(0.5))
                     .when(c.guides, |b| b.bg(rgb(p.wash))),
                 )
             })
@@ -1102,13 +1169,32 @@ impl Workspace {
                     toolbar_button(cx, dark, "repeat", 12., "循环播放", |e, _, _| {
                         e.controls.looping = !e.controls.looping
                     })
+                    .relative()
+                    .left(ui(0.5))
                     .when(c.looping, |b| b.bg(rgb(p.wash))),
                 )
                 .when(!layout.compact, |row| row.child(divider(p.line)))
                 .child(quality)
                 .when(!layout.compact, |row| row.child(divider(p.line)))
                 .child(
-                    toolbar_button(cx, dark, "pip", 12., "视频叠加", select(Tab::Video)).w(ui(26.)),
+                    toolbar_button(
+                        cx,
+                        dark,
+                        if expanded {
+                            "narrow-monitor"
+                        } else {
+                            "wide-monitor"
+                        },
+                        12.,
+                        if expanded {
+                            "还原两侧面板"
+                        } else {
+                            "收起两侧面板"
+                        },
+                        |e, _, _| e.toggle_wide(),
+                    )
+                    .w(ui(26.))
+                    .when(expanded, |b| b.bg(rgb(p.wash))),
                 )
             })
             .when(layout.overflow, |row| {
@@ -1125,15 +1211,13 @@ impl Workspace {
                 toolbar_button(
                     cx,
                     dark,
-                    if expanded { "contract" } else { "fullscreen" },
+                    "fullscreen",
                     12.,
-                    "展开 / 还原预览区",
-                    |e, _, _| {
-                        let show = !e.left && !e.right;
-                        e.left = show;
-                        e.right = show;
-                    },
+                    "专注预览  Ctrl+Shift+F",
+                    |e, _, _| e.toggle_focus(),
                 )
+                .relative()
+                .left(ui(-0.5))
                 .w(ui(19.)),
             );
         div()
@@ -1154,7 +1238,7 @@ impl Workspace {
     }
 }
 
-fn crop_values(input: &str) -> Option<[f64; 4]> {
+pub(super) fn crop_values(input: &str) -> Option<[f64; 4]> {
     let parts = input
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，'))
         .filter(|s| !s.is_empty())
@@ -1170,30 +1254,8 @@ fn crop_values(input: &str) -> Option<[f64; 4]> {
         .then_some([x, y, w, h])
 }
 
-fn crop(e: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) {
-    let initial = e
-        .project
-        .scene
-        .crop
-        .map(|v| (v * 10000.).round() / 100.)
-        .map(|v| v.to_string())
-        .join(", ");
-    e.prompt_text(
-        "裁切 · 左、上、宽、高（%）",
-        &initial,
-        w,
-        cx,
-        |e, value| {
-            let Some(rect) = crop_values(&value) else {
-                e.status = "请输入 4 个有效百分比。恢复全图请输入 0, 0, 100, 100。".into();
-                return;
-            };
-            e.edit(|p| {
-                p.scene.crop = rect;
-                Ok(())
-            });
-        },
-    );
+fn crop(e: &mut Workspace, w: &mut Window, _: &mut Context<Workspace>) {
+    e.begin_crop(w)
 }
 
 #[derive(Clone, Copy)]
@@ -1209,6 +1271,7 @@ enum Command {
     Guides,
     Left,
     Right,
+    Wide,
     ResetPanels,
     Crop,
     Rate(f64),
@@ -1237,8 +1300,15 @@ impl Workspace {
             Command::Quality => self.controls.fast = !self.controls.fast,
             Command::Repeat => self.controls.looping = !self.controls.looping,
             Command::Guides => self.controls.guides = !self.controls.guides,
-            Command::Left => self.left = !self.left,
-            Command::Right => self.right = !self.right,
+            Command::Wide => self.toggle_wide(),
+            Command::Left => {
+                self.mode.wide = None;
+                self.left = !self.left
+            }
+            Command::Right => {
+                self.mode.wide = None;
+                self.right = !self.right
+            }
             Command::ResetPanels => self.reset_panels(),
             Command::Crop => crop(self, w, cx),
             Command::Rate(rate) => self.controls.rate = rate,
@@ -1268,8 +1338,12 @@ impl Workspace {
                 );
             }
             Command::ResetCrop => {
+                let index = self.index();
+                let mut crop =
+                    crop::Crop::begin(&self.project, index, self.right, self.revision.clone());
+                crop.reset();
                 self.edit(|p| {
-                    p.scene.crop = [0., 0., 1., 1.];
+                    crop.apply(p);
                     Ok(())
                 });
             }
@@ -1375,6 +1449,7 @@ impl Workspace {
                 ("还原面板布局", Command::ResetPanels, false),
             ],
             Menu::Monitor => vec![
+                ("收起两侧面板", Command::Wide, self.mode.wide.is_some()),
                 ("裁切主画面", Command::Crop, false),
                 ("构图参考线", Command::Guides, c.guides),
                 ("循环播放", Command::Repeat, c.looping),

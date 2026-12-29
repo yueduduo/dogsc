@@ -102,7 +102,7 @@ pub fn finish(root: &Path, kind: &str, markers: &[f64]) -> Result<Project> {
     Ok(p)
 }
 
-fn encode_source(root: &Path, src: &Source, id: &str) -> Result<Value> {
+fn encode_source(root: &Path, src: &Source, id: &str, inherited: [f64; 4]) -> Result<Value> {
     let mut media = json!({});
     for (key, path) in [
         ("screen", Some(&src.video)),
@@ -126,7 +126,7 @@ fn encode_source(root: &Path, src: &Source, id: &str) -> Result<Value> {
         "captureCodec":"H.264","recordsSystemAudio":src.has_audio || src.system.is_some(),
         "recordsMicrophone":src.mic.is_some(),"recordsCamera":src.camera.is_some()});
     Ok(
-        json!({"id":id,"name":src.video.file_stem().unwrap_or_default().to_string_lossy(),"media":media,"capture":capture}),
+        json!({"id":id,"name":src.video.file_stem().unwrap_or_default().to_string_lossy(),"media":media,"capture":capture,"crop":encode_crop(src.crop.unwrap_or(inherited))}),
     )
 }
 
@@ -149,7 +149,7 @@ impl Project {
             .sources
             .iter()
             .zip(&ids)
-            .map(|(s, id)| encode_source(&root, s, id))
+            .map(|(s, id)| encode_source(&root, s, id, self.scene.crop))
             .collect::<Result<_>>()?;
         let mut overrides = vec![];
         let segments: Vec<_> = self
@@ -162,7 +162,7 @@ impl Project {
                     overrides.push(json!(s.audio));
                 }
                 json!({"id":id,"sourceID":ids[s.source],
-            "sourceStart":s.start,"sourceDuration":s.duration,"playbackRate":s.speed})
+            "sourceStart":s.start,"sourceDuration":s.duration,"playbackRate":s.speed,"crop":s.crop.map(encode_crop)})
             })
             .collect();
         let markers:Vec<_>=self.markers.iter().enumerate().map(|(i,m)|{
@@ -244,7 +244,7 @@ impl Project {
         let data = json!({
             "version":28,"title":self.title,"createdAt":self.created,"capture":sources[0]["capture"],
             "media":sources[0]["media"],"additionalSources":&sources[1..],
-            "exportSettings":{"frameRate":sources[0]["capture"]["captureFrameRate"],"videoCodec":"h264"},
+            "exportSettings":self.export_settings.encode(),
             "cursorStyle":self.cursor,
             "canvas":encode_canvas(self),
             "camera":encode_camera(self),
@@ -329,6 +329,7 @@ impl Project {
         }
         let source = decode_source(&root, &data)?;
         let mut p = Self::new(root, source);
+        p.export_settings = crate::export::VideoSettings::decode(&data["exportSettings"]);
         p.imported = sidecar || data["dogscLinux"].is_null();
         if let Some(s) = data["title"].as_str() {
             p.title = s.into();
@@ -362,13 +363,15 @@ impl Project {
         p.show_camera = data["camera"]["isHidden"] != true;
         let mut ids = vec![PRIMARY];
         for r in array(&data, "additionalSources")? {
-            check_crop(r)?;
+            let crop = decode_crop(r)?;
             let id = r["id"].as_str().ok_or("录制素材缺少 ID")?;
             if ids.contains(&id) {
                 return Err("录制素材 ID 重复".into());
             }
             ids.push(id);
-            p.sources.push(decode_source(&p.root, r)?);
+            let mut source = decode_source(&p.root, r)?;
+            source.crop = crop.or_else(|| data["dogscLinux"].is_null().then_some([0., 0., 1., 1.]));
+            p.sources.push(source);
         }
         let index = |s: &Value| {
             ids.iter()
@@ -398,11 +401,11 @@ impl Project {
             Some("edited") => {
                 p.segments.clear();
                 for s in array(seq, "segments")? {
-                    check_crop(s)?;
                     if !s["media"].is_null() || !s["sceneStyle"].is_null() {
                         return Err("暂不支持含主轨插入素材或独立场景样式的工程".into());
                     }
                     p.segments.push(Segment {
+                        crop: decode_crop(s)?,
                         audio: match s["id"].as_str().and_then(|id| overrides.remove(id)) {
                             Some(value) => serde_json::from_value(value.clone())
                                 .map_err(|e| format!("无法还原片段音量 · {e}"))?,
@@ -736,6 +739,27 @@ fn decode_scene(data: &Value) -> Result<Scene> {
             .unwrap_or(defaults.pattern_scale)
             .clamp(0.25, 4.),
     })
+}
+
+fn encode_crop([x, y, w, h]: [f64; 4]) -> Value {
+    json!({"x":x,"y":y,"width":w,"height":h})
+}
+
+fn decode_crop(r: &Value) -> Result<Option<[f64; 4]>> {
+    let c = &r["crop"];
+    if c.is_null() {
+        return Ok(None);
+    }
+    let rect = [
+        number(c, "x")?,
+        number(c, "y")?,
+        number(c, "width")?,
+        number(c, "height")?,
+    ];
+    if !crate::scene::valid_crop(rect) {
+        return Err("素材裁切范围无效".into());
+    }
+    Ok(Some(rect))
 }
 
 fn check_crop(r: &Value) -> Result<()> {

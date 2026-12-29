@@ -20,7 +20,14 @@ pub fn icon(name: &str, size: i32) -> gtk::Image {
         let selected = name.starts_with("shelf-")
             && w.ancestor(gtk::Button::static_type())
                 .is_some_and(|button| button.style_context().has_class("selected"));
-        let (dx, dy) = optical_offset(&name, size, w.scale_factor());
+        let (mut dx, dy) = optical_offset(&name, size, w.scale_factor());
+        // GtkImage truncates the leading inset of these odd/even pairs.
+        // Preserve the logical button bounds when shifting the raster.
+        if w.scale_factor() > 1
+            && matches!((name.as_str(), size), ("dot-circle", 13) | ("next", 10))
+        {
+            dx += 0.5;
+        }
         draw_state(
             cr,
             &name,
@@ -45,7 +52,7 @@ pub(crate) fn optical_offset(name: &str, size: i32, scale: i32) -> (f64, f64) {
     let half = 0.5 / f64::from(scale);
     match (name, size) {
         ("fit-preview" | "plus" | "grid" | "fullscreen", 12) | ("crop", 13) => (half, -half),
-        ("repeat" | "pip", 12) => (-half, -half),
+        ("repeat" | "pip" | "wide-monitor" | "narrow-monitor", 12) => (-half, -half),
         ("chevron-down", 7) => (0., -half),
         ("bolt-circle", 14) => (half, half),
         ("prev" | "next", 10) | ("volume" | "mute", 12) => (0., half),

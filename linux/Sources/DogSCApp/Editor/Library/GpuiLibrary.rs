@@ -1,6 +1,143 @@
 //! Project assets, local imports and thumbnail cards for the GPUI library.
 use super::*;
 use crate::project::MotionTitle;
+use crate::project::{Segment, Source};
+#[path = "GpuiMediaCard.rs"]
+mod card;
+#[path = "GpuiMediaRangeHandles.rs"]
+mod handles;
+pub(super) use card::MediaState;
+use handles::Excerpt;
+
+pub(in crate::workspace) fn duration_label(time: f64) -> String {
+    let seconds = time.round() as u64;
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+fn insert_primary(
+    p: &mut Project,
+    mut segment: Segment,
+    selection: Option<Excerpt>,
+    at: f64,
+) -> ProjectResult<usize> {
+    let duration = p
+        .sources
+        .get(segment.source)
+        .ok_or("原始素材不可用")?
+        .duration;
+    let range = selection
+        .unwrap_or_else(|| Excerpt::full(duration))
+        .checked(duration)?;
+    segment.start = range.start;
+    segment.duration = range.length();
+    segment.speed = 1.;
+    // The media card inserts the recording, not the occurrence representing
+    // it in the library. Follow the recording's crop on this new occurrence.
+    segment.crop = None;
+    let (index, t) = p.locate(at);
+    let clip = &p.segments[index];
+    let boundary = if t - clip.start <= 1e-6 {
+        index
+    } else if clip.start + clip.duration - t <= 1e-6 {
+        index + 1
+    } else {
+        p.split(at)?;
+        index + 1
+    };
+    let end = p.segments.len();
+    p.segments.push(segment);
+    if boundary < end {
+        p.move_segment(end, boundary)?;
+    }
+    Ok(boundary)
+}
+
+impl Workspace {
+    fn import_video_excerpt(
+        &mut self,
+        path: PathBuf,
+        selection: Option<Excerpt>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inspector.media.importing {
+            self.status = "正在导入视频…".into();
+            return;
+        }
+        if self.timeline.locked(Tab::Clip) {
+            self.status = "请先解锁主轨道。".into();
+            return;
+        }
+        self.inspector.media.importing = true;
+        let at = self.position;
+        let root = self.project.root.clone();
+        let revision = self.revision.clone();
+        self.status = "正在导入视频…".into();
+        let copy = cx.background_executor().spawn(async move {
+            let source = crate::project::probe(&path)?;
+            if let Some(bounds) = selection {
+                bounds.checked(source.duration)?;
+            }
+            Project::copy_additional_video(&root, source)
+        });
+        cx.spawn(async move |entity, cx| {
+            let prepared = copy.await;
+            // Closing an editor while the background copy is running must
+            // not leave an unreferenced file in that project's media folder.
+            let copied = prepared.as_ref().ok().map(|source| source.video.clone());
+            let applied = entity.update(cx, move |e, cx| {
+                e.inspector.media.importing = false;
+                match prepared {
+                    Ok(source) if revision == e.revision => {
+                        e.apply_video_excerpt(source, selection, at)
+                    }
+                    Ok(source) => {
+                        let _ = fs::remove_file(source.video);
+                        e.status = "工程已改变，请重新选择插入位置。".into();
+                    }
+                    Err(error) => e.status = error,
+                }
+                cx.notify();
+            });
+            if applied.is_err() {
+                if let Some(path) = copied {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        })
+        .detach();
+    }
+    fn apply_video_excerpt(&mut self, source: Source, selection: Option<Excerpt>, at: f64) {
+        let copied = source.video.clone();
+        let mut index = 0;
+        if self.edit(|p| {
+            let segment = Segment {
+                source: p.sources.len(),
+                start: 0.,
+                duration: source.duration,
+                speed: 1.,
+                audio: Default::default(),
+                crop: None,
+            };
+            p.sources.push(source);
+            index = insert_primary(p, segment, selection, at)?;
+            Ok(())
+        }) {
+            self.tab(Tab::Clip, Some(index));
+            self.seek(at);
+        } else {
+            let _ = fs::remove_file(copied);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Import {
@@ -22,7 +159,7 @@ pub(super) enum Kind {
     Motion,
 }
 #[derive(Clone)]
-pub(super) struct Asset {
+pub(in crate::workspace) struct Asset {
     name: String,
     path: PathBuf,
     pub(super) kind: Kind,
@@ -51,7 +188,7 @@ pub(super) fn local_asset(path: PathBuf) -> Option<Asset> {
         selection: None,
     })
 }
-pub(super) fn project_assets(p: &Project) -> Vec<Asset> {
+pub(in crate::workspace) fn project_assets(p: &Project) -> Vec<Asset> {
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut t = 0.;
@@ -121,41 +258,91 @@ pub(super) fn project_assets(p: &Project) -> Vec<Asset> {
     }
     items
 }
-pub(in crate::workspace) fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
-    let data = std::process::Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-nostdin",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            crate::video::CONTAINERS,
-            "-threads",
-            "1",
-            "-i",
-        ])
+const FRAME_WIDTH: u32 = 320;
+const FRAME_HEIGHT: u32 = 200;
+const FRAME_BYTES: usize = FRAME_WIDTH as usize * FRAME_HEIGHT as usize * 4;
+
+fn decoder(path: &Path, at: f64, playing: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        crate::video::CONTAINERS,
+        "-threads",
+        "1",
+    ]);
+    if at > 0. {
+        cmd.arg("-ss").arg(format!("{at:.6}"));
+    }
+    cmd.arg("-i")
         .arg(path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=176:108:force_original_aspect_ratio=increase,crop=176:108",
-            "-threads",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "bgra",
-            "pipe:1",
-        ])
-        .output()
-        .ok()?;
-    if !data.status.success() || data.stdout.len() != 176 * 108 * 4 {
+        .args(["-map", "0:V:0", "-an", "-sn", "-dn"]);
+    if !playing {
+        cmd.args(["-frames:v", "1"]);
+    }
+    let rate = if playing { "fps=10," } else { "" };
+    cmd.arg("-vf").arg(format!("{rate}scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=increase,crop={FRAME_WIDTH}:{FRAME_HEIGHT}"))
+        .args(["-threads","1","-f","rawvideo","-pix_fmt","bgra","pipe:1"]);
+    cmd
+}
+
+fn frame(bytes: Vec<u8>) -> Option<Arc<RenderImage>> {
+    if bytes.len() != FRAME_BYTES {
         return None;
     }
-    let frame = image::RgbaImage::from_raw(176, 108, data.stdout)?;
-    Some(Arc::new(RenderImage::new([image::Frame::new(frame)])))
+    let pixels = image::RgbaImage::from_raw(FRAME_WIDTH, FRAME_HEIGHT, bytes)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+}
+
+pub(in crate::workspace) fn thumbnail_at(path: &Path, at: f64) -> Option<Arc<RenderImage>> {
+    let data = decoder(path, at, false).output().ok()?;
+    if !data.status.success() {
+        return None;
+    }
+    frame(data.stdout)
+}
+
+pub(in crate::workspace) fn thumbnail(path: &Path) -> Option<Arc<RenderImage>> {
+    thumbnail_at(path, 0.)
+}
+
+// Backpressure keeps no more than one future frame queued. Dropping the
+// receiver stops the decoder even if the project panel has been dismissed.
+pub(in crate::workspace) fn preview_stream(
+    path: PathBuf,
+) -> std::sync::mpsc::Receiver<Arc<RenderImage>> {
+    use std::{io::Read, process::Stdio};
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let _ = std::thread::Builder::new()
+        .name("dogsc-card".into())
+        .spawn(move || {
+            let Ok(mut child) = decoder(&path, 0., true)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return;
+            };
+            if let Some(mut output) = child.stdout.take() {
+                loop {
+                    let mut bytes = vec![0; FRAME_BYTES];
+                    if output.read_exact(&mut bytes).is_err() {
+                        break;
+                    }
+                    let Some(image) = frame(bytes) else { break };
+                    if tx.send(image).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    rx
 }
 pub(super) fn import_title(p: &mut Project, path: &Path, at: f64) -> ProjectResult<usize> {
     let parsed = crate::editor::html_motion::read(path)?;
@@ -293,8 +480,13 @@ impl Workspace {
             }
         }
     }
-    fn insert_asset(&mut self, a: &Asset) {
+    fn insert_asset(&mut self, a: &Asset, cx: &mut Context<Self>) {
+        let selection = self.inspector.media.selection(&a.path);
         let Some((tab, i, _)) = a.selection else {
+            if matches!(a.kind, Kind::Video | Kind::Recording) {
+                self.import_video_excerpt(a.path.clone(), selection, cx);
+                return;
+            }
             self.import_path(
                 match a.kind {
                     Kind::Audio => Import::Music,
@@ -306,20 +498,18 @@ impl Workspace {
             );
             return;
         };
-        let at = self.position.min((self.project.duration() - 0.25).max(0.));
+        let at = if tab == Tab::Clip {
+            self.position
+        } else {
+            self.position.min((self.project.duration() - 0.25).max(0.))
+        };
         let mut selected = 0;
-        let mut time = at;
         let ok = self.edit(|p| {
             let total = p.duration();
             match tab {
                 Tab::Clip => {
-                    let mut segment = p.segments[i].clone();
-                    segment.start = 0.;
-                    segment.duration = p.sources[segment.source].duration;
-                    segment.speed = 1.;
-                    selected = p.segments.len();
-                    p.segments.push(segment);
-                    time = total;
+                    let segment = p.segments.get(i).ok_or("主轨片段已变化")?.clone();
+                    selected = insert_primary(p, segment, selection, at)?;
                 }
                 Tab::Sticker => {
                     let mut clip = p.stickers[i].clone();
@@ -330,7 +520,14 @@ impl Workspace {
                 }
                 Tab::Video => {
                     let mut clip = p.video_clips[i].clone();
-                    clip.end = (at + clip.end - clip.start).min(total);
+                    let duration = if let Some(bounds) = selection {
+                        let bounds = bounds.checked(clip.source_file_end)?;
+                        clip.source_start = bounds.start;
+                        bounds.length() / clip.speed
+                    } else {
+                        clip.end - clip.start
+                    };
+                    clip.end = (at + duration).min(total);
                     clip.start = at;
                     selected = p.video_clips.len();
                     p.video_clips.push(clip);
@@ -350,7 +547,7 @@ impl Workspace {
         });
         if ok {
             self.tab(tab, Some(selected));
-            self.seek(time);
+            self.seek(at);
         }
     }
 
@@ -380,12 +577,21 @@ impl Workspace {
                 self.inspector.decoding = true;
                 let path = a.path.clone();
                 let input = path.clone();
-                let request = cx
-                    .background_executor()
-                    .spawn(async move { thumbnail(&input) });
+                let known = a.time;
+                let request = cx.background_executor().spawn(async move {
+                    let duration = known.or_else(|| {
+                        crate::project::probe(&input)
+                            .ok()
+                            .map(|source| source.duration)
+                    });
+                    (thumbnail(&input), duration)
+                });
                 cx.spawn(async move |entity, cx| {
-                    let frame = request.await;
+                    let (frame, duration) = request.await;
                     let _ = entity.update(cx, |e, cx| {
+                        if let Some(t) = duration {
+                            e.inspector.media.durations.insert(path.clone(), t);
+                        }
                         e.inspector.thumbs.insert(path, frame);
                         e.inspector.decoding = false;
                         cx.notify();
@@ -399,94 +605,6 @@ impl Workspace {
 }
 
 impl Ui<'_, '_> {
-    fn media_card(&self, a: Asset, i: usize, width: f32) -> Div {
-        let height = width / 1.6;
-        let mut frame = row()
-            .relative()
-            .justify_center()
-            .w(ui(width))
-            .h(ui(height))
-            .bg(rgb(self.p.well))
-            .rounded(ui(7.))
-            .overflow_hidden();
-        if let Some(Some(image)) = self.state.thumbs.get(&a.path) {
-            frame = frame.child(
-                img(image.clone())
-                    .rounded(ui(7.))
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            );
-        } else if matches!(a.kind, Kind::Picture)
-            || (a.kind == Kind::Motion && a.selection.is_some())
-        {
-            frame = frame.child(
-                img(a.path.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            );
-        } else {
-            frame = frame.child(glyph(
-                match a.kind {
-                    Kind::Audio => "music",
-                    Kind::Motion => "sparkle",
-                    _ => "media",
-                },
-                15.,
-                self.p.muted,
-            ));
-        }
-        if let Some(time) = a.time {
-            let n = time.round() as usize;
-            frame = frame.child(
-                div()
-                    .absolute()
-                    .top(ui(2.))
-                    .left(ui(2.))
-                    .rounded(ui(3.))
-                    .px(ui(2.))
-                    .text_size(ui(7.75))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(0xffffff))
-                    .bg(rgba(0x151b26b5))
-                    .child(format!("{:02}:{:02}", n / 60, n % 60)),
-            );
-        }
-        let preview = a.clone();
-        let button = self
-            .button(("asset", i), move |e, _, _| {
-                if let Some((tab, index, time)) = preview.selection {
-                    e.tab(tab, Some(index));
-                    e.seek(time);
-                } else {
-                    e.insert_asset(&preview);
-                }
-            })
-            .h(ui(height))
-            .w(ui(width))
-            .child(frame)
-            .tooltip(controls::tooltip(&a.name, self.dark));
-        let name = text(a.name.clone()).text_size(ui(9.)).flex_1();
-        let plus = self
-            .button(("insert-asset", i), move |e, _, _| e.insert_asset(&a))
-            .w(ui(16.))
-            .h(ui(16.))
-            .child(glyph("plus", 11., self.p.muted));
-        let title = row()
-            .min_w_0()
-            .h(ui(16.))
-            .gap(ui(2.))
-            .child(name)
-            .child(plus);
-        if self.state.list {
-            row()
-                .w_full()
-                .gap(ui(7.))
-                .child(button)
-                .child(title.flex_1())
-        } else {
-            column().w(ui(width)).gap(ui(3.)).child(button).child(title)
-        }
-    }
     pub(super) fn library(
         &self,
         count: usize,

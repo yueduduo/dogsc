@@ -2,7 +2,7 @@
 //! into the worker thread. The live workspace stays editable in the background.
 use super::*;
 use crate::editor::export_views::{preview::Player, settings::*};
-use crate::export::{export, ExportOptions};
+use crate::export::{export_editor as export, ExportOptions, VideoSettings};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -11,7 +11,14 @@ use std::{
     time::Instant,
 };
 
+#[path = "EditorExportPreferencesPanel.rs"]
+mod preference_panel;
+#[path = "EditorExportPreferences.rs"]
+mod preferences;
+use preferences::{Choice, Draft};
+
 #[derive(Default)]
+
 pub(super) struct ExportState {
     pub(super) visible: bool,
     project: Option<Project>,
@@ -34,6 +41,8 @@ pub(super) struct ExportState {
     current: f64,
     support: bool,
     scroll: ScrollHandle,
+    preferences: Option<Draft>,
+    tiles: [Option<Arc<RenderImage>>; 6],
 }
 
 /// Sheet dimensions are in design points. Keep the original two-column
@@ -118,9 +127,14 @@ impl ExportState {
         if self.job.is_some() || self.finished.is_some() {
             return;
         }
-        if self.options.fps == 0 {
-            self.options.fps = if p.sources[0].fps > 30. { 60 } else { 30 };
+        // Output kind is local to this sheet. It must never overwrite the
+        // project's video codec when exporting a mix and reopening the sheet.
+        let audio = self.audio();
+        self.options = p.export_settings.options();
+        if audio {
+            self.options.codec = "aac".into();
         }
+        self.hevc = p.export_settings.hevc;
         self.selected = selected;
         self.offset = offset;
         if !self.dir.is_dir() {
@@ -308,6 +322,9 @@ impl Workspace {
     }
 
     pub(super) fn begin_export(&mut self) {
+        if !self.apply_preferences() {
+            return;
+        }
         if self.playing {
             self.toggle_play();
         }
@@ -315,6 +332,9 @@ impl Workspace {
     }
 
     pub(super) fn begin_selected_export(&mut self) {
+        if !self.apply_preferences() {
+            return;
+        }
         if self.playing {
             self.toggle_play();
         }
@@ -326,6 +346,17 @@ impl Workspace {
     }
 
     pub(super) fn export_key(&mut self, key: &str) -> bool {
+        if self.export.preferences.is_some() {
+            match key {
+                "escape" => self.export.preferences = None,
+                "enter" => {
+                    self.apply_preferences();
+                }
+                _ => return false,
+            }
+            return true;
+        }
+
         if !self.export.visible {
             return false;
         }
@@ -364,6 +395,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.export.preferences.is_some() {
+            return self.export_preference_view(window, cx);
+        }
+        for frame in self.export.tiles.iter_mut().filter_map(Option::take) {
+            let _ = window.drop_image(frame);
+        }
         if let Some(message) = self.export.poll() {
             self.status = message;
         }
@@ -600,16 +637,18 @@ fn control(
 }
 
 fn choices(
-    id: &'static str,
-    labels: &[&'static str],
-    current: usize,
+    choice: Choice,
+    settings: VideoSettings,
+    saved_rate: Option<u32>,
     c: Palette,
     cx: &Context<Workspace>,
-    change: fn(&mut ExportState, usize),
 ) -> Div {
+    let compact = saved_rate.is_some();
+    let (id, labels, current) =
+        choice.values(settings, saved_rate.unwrap_or(settings.frame_rate), compact);
     let mut group = row(0.)
         .w_full()
-        .h(ui(32.))
+        .h(ui(if compact { 28. } else { 32. }))
         .p(ui(3.))
         .rounded(ui(8.))
         .bg(rgb(c.well));
@@ -625,12 +664,15 @@ fn choices(
                 .when(selected, |el| el.bg(rgb(c.panel)).shadow_sm())
                 .cursor_pointer()
                 .child(
-                    txt(*title, 13.5, if selected { c.text } else { c.muted })
-                        .font_weight(FontWeight::MEDIUM),
+                    txt(
+                        *title,
+                        if compact { 12. } else { 13.5 },
+                        if selected { c.text } else { c.muted },
+                    )
+                    .font_weight(FontWeight::MEDIUM),
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    change(&mut s.export, i);
-                    s.export.error.clear();
+                    s.choose_video_option(choice, i);
                     cx.notify();
                 })),
         );
@@ -726,41 +768,11 @@ impl Workspace {
                     .child("将时间线上启用的声音混合为一个 M4A 文件。"),
             );
         } else {
-            let heights = choices(
-                "export-resolution",
-                &HEIGHTS.map(|v| v.1),
-                HEIGHTS.iter().position(|v| v.0 == o.height).unwrap_or(0),
-                c,
-                cx,
-                |x, i| x.options.height = HEIGHTS[i].0,
-            );
-            let rate = choices(
-                "export-rate",
-                &["30", "60"],
-                usize::from(o.fps == 60),
-                c,
-                cx,
-                |x, i| x.options.fps = [30, 60][i],
-            );
-            let codec = choices(
-                "export-codec",
-                &["H.264", "HEVC"],
-                usize::from(s.hevc),
-                c,
-                cx,
-                |x, i| {
-                    x.hevc = i == 1;
-                    x.options.codec = if x.hevc { "hevc" } else { "h264" }.into();
-                },
-            );
-            let quality_group = choices(
-                "export-quality",
-                &QUALITY.map(|v| v.1),
-                quality(o.crf),
-                c,
-                cx,
-                |x, i| x.options.crf = QUALITY[i].0,
-            );
+            let picker = |choice| choices(choice, p.export_settings, None, c, cx);
+            let heights = picker(Choice::Resolution);
+            let rate = picker(Choice::Rate);
+            let codec = picker(Choice::Codec);
+            let quality_group = picker(Choice::Quality);
             let fps_note = if o.fps == 30 { "更小" } else { "更流畅" };
             let codec_note = if s.hevc { "更省空间" } else { "兼容好" };
             let mut saving = String::new();
@@ -768,7 +780,7 @@ impl Workspace {
                 let mut h264 = o.clone();
                 h264.codec = "h264".into();
                 let original = estimate(p, &h264, s.mix);
-                if original > 0 {
+                if original > estimate(p, o, s.mix) {
                     saving = format!(
                         "预计省约 {:.0}%   ",
                         100. - 100. * estimate(p, o, s.mix) as f64 / original as f64
@@ -1106,14 +1118,28 @@ impl Workspace {
             );
         }
         left = left.child(facts);
-        let warning = if !s.error.is_empty() {
+        let error = if !s.error.is_empty() {
             Some(s.error.clone())
         } else if !done && !running {
             s.destination().err()
         } else {
             None
         };
-        if let Some(warning) = warning {
+        let ink = match (error.is_some(), self.dark) {
+            (false, _) => c.muted,
+            (true, true) => 0xff9d97,
+            (true, false) => 0xb02e24,
+        };
+        let notice = error.or_else(|| {
+            let requested = crate::export::requested_dimensions(p, o);
+            (!done && !running && o.codec == "h264" && requested != (w, h)).then(|| {
+                format!(
+                    "H.264 长边上限为 4096 像素，已从 {} × {} 等比调整为 {w} × {h}。选择 HEVC 可保留所选分辨率。",
+                    requested.0, requested.1
+                )
+            })
+        });
+        if let Some(warning) = notice {
             left = left.child(
                 div()
                     .text_size(ui(12.))
@@ -1123,19 +1149,8 @@ impl Workspace {
                     .mt(ui(16.))
                     .p(ui(12.))
                     .rounded(ui(10.))
-                    .text_color(rgb(if self.dark { 0xff9d97 } else { 0xb02e24 }))
+                    .text_color(rgb(ink))
                     .child(warning),
-            );
-        } else if !s.audio() && !done && !running && s.selected.is_none() && self.frame.is_some() {
-            left = left.child(
-                row(14.)
-                    .mt(ui(16.))
-                    .px(ui(14.))
-                    .h(ui(44.))
-                    .rounded(ui(10.))
-                    .bg(rgb(c.well))
-                    .child(div().h(ui(6.)).flex_1().rounded_full().bg(rgb(c.blue)))
-                    .child(txt("预览已就绪", 12., c.muted)),
             );
         }
         left.into_any_element()

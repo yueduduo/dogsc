@@ -3,8 +3,11 @@
 use super::*;
 #[path = "GpuiConversations.rs"]
 mod conversations;
+#[path = "SpeechEditReview.rs"]
+mod speech_review;
 use crate::mcp::plan::{self, client::Provider};
 use conversations::Conversation;
+use plan::local_plan;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
@@ -49,6 +52,8 @@ struct Job {
     cancel: Arc<AtomicBool>,
     revision: String,
     at: f64,
+    speech: bool,
+    started: Instant,
 }
 impl Drop for Job {
     fn drop(&mut self) {
@@ -71,78 +76,56 @@ pub(super) struct AssistantState {
     generation: u64,
     pending: Option<Pending>,
     applied: Option<String>,
-    summary: String,
+    report: plan::OperationLog,
+    visible_steps: usize,
     expanded: bool,
     job: Option<Job>,
     scroll: ScrollHandle,
 }
-fn local_plan(p: &Project, at: f64, text: &str) -> ProjectResult<String> {
-    if text.starts_with('{') {
-        return Ok(text.into());
-    }
-    if text.contains("重复") || text.contains("口误") || text.contains("智能剪辑") {
-        return plan::retakes(p);
-    }
-    if text.contains("缩放") || text.contains("运镜") {
-        return Ok(plan::AUTO.into());
-    }
-    if text.contains("剪掉") && text.contains("之前") && at > 0. {
-        return Ok(serde_json::json!({"edits":[{"name":"timeline_cut","arguments":{"ranges":[{"start":0.,"end":at}]}}]}).to_string());
-    }
-    if text.contains("标记") || text.contains("书签") {
-        let name = text
-            .trim_start_matches("添加")
-            .trim_start_matches("标记")
-            .trim_start_matches("书签")
-            .trim();
-        let name = if name.is_empty() { "复核" } else { name };
-        return Ok(serde_json::json!({"edits":[{"name":"marker_add","arguments":{"start":at,"name":name}}]}).to_string());
-    }
-    Err("本机可按字幕移除重复口误、根据点击自动缩放、添加标记或剪掉播放头之前的内容。其他请求请在下方选择已安装的助手。".into())
-}
-
-fn summarize(before: &Project, plan: &plan::Preview) -> String {
-    let after = &plan.project;
-    let mut summary = Vec::new();
-    let removed = before.duration() - after.duration();
-    if removed > 1e-6 {
-        summary.push(format!("主轨道缩短 {:.2} 秒", removed));
-    }
-    if before.zooms != after.zooms {
-        summary.push(format!("缩放 {} 段", after.zooms.len()))
-    }
-    if before.masks != after.masks {
-        summary.push(format!("高亮 {} 处", after.masks.len()))
-    }
-    if before.markers != after.markers {
-        summary.push(format!("标记 {} 处", after.markers.len()))
-    }
-    if before.cues != after.cues {
-        summary.push(format!("字幕 {} 条", after.cues.len()))
-    }
-    summary.join("  ·  ")
-}
-
 impl Workspace {
-    fn review_response(&mut self, result: ProjectResult<String>, revision: String, at: f64) {
+    fn review_response(
+        &mut self,
+        result: ProjectResult<String>,
+        revision: String,
+        at: f64,
+        job: Option<&Job>,
+    ) {
         if revision != self.revision {
             self.assistant
                 .add(false, "工程已更新，请重新生成编辑计划。".into());
             return;
         }
-        match result.and_then(|raw| plan::preview(self.project.clone(), at, &raw)) {
-            Ok(value) => {
-                self.assistant.summary = summarize(&self.project, &value);
+        match result.and_then(|raw| plan::preview(&self.project, at, &raw)) {
+            Ok(mut value) => {
+                self.assistant.report = std::mem::take(&mut value.log);
                 self.assistant.current.log = value.changes.clone();
-                self.assistant.add(
-                    false,
-                    value
-                        .changes
-                        .lines()
-                        .next()
-                        .unwrap_or("编辑计划已就绪")
-                        .into(),
-                );
+                let mut summary = value
+                    .changes
+                    .lines()
+                    .next()
+                    .unwrap_or("编辑计划已就绪")
+                    .to_owned();
+                if let Some(job) = job {
+                    let source = if job.speech {
+                        "本地口播分析"
+                    } else {
+                        "计划生成"
+                    };
+                    summary.push_str(&format!(
+                        "\n{source}用时 {} 秒。",
+                        job.started.elapsed().as_secs()
+                    ));
+                } else if self.project.cues.is_empty()
+                    && self
+                        .assistant
+                        .current
+                        .messages
+                        .last()
+                        .is_some_and(|m| plan::wants_speech(&m.text))
+                {
+                    summary.push_str("\n暂无字幕，本轮未分析口播。");
+                }
+                self.assistant.add(false, summary);
                 self.assistant.pending = Some(Pending {
                     revision,
                     plan: value,
@@ -159,10 +142,8 @@ impl Workspace {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => Err("助手已退出".into()),
             };
-            let rev = job.revision.clone();
-            let at = job.at;
-            self.assistant.job = None;
-            self.review_response(result, rev, at)
+            let job = self.assistant.job.take().unwrap();
+            self.review_response(result, job.revision.clone(), job.at, Some(&job))
         }
     }
     // Enter is local-only for model execution. A CLI request requires an
@@ -197,6 +178,7 @@ impl Workspace {
                 local_plan(&self.project, at, &text),
                 self.revision.clone(),
                 at,
+                None,
             );
         } else {
             let request = match plan::request(&self.project, at, &text, a.captions, a.clicks) {
@@ -214,6 +196,8 @@ impl Workspace {
                     cancel: cancel.clone(),
                     revision: self.revision.clone(),
                     at,
+                    speech: false,
+                    started: Instant::now(),
                 });
                 std::thread::spawn(move || {
                     let _ = tx.send(provider.generate(&request, &cancel));
@@ -255,8 +239,10 @@ impl Workspace {
     }
     fn undo_turn(&mut self, generation: u64) {
         if self.assistant.may_undo(&self.revision, generation) {
+            let origin = self.assistant.report.origin;
             self.undo();
             if !self.assistant.may_undo(&self.revision, generation) {
+                self.seek(origin);
                 self.assistant.clear_turn();
                 self.assistant.add(false, "已撤销本轮修改。".into());
             }
@@ -313,18 +299,20 @@ impl Workspace {
         if a.current.messages.is_empty() {
             messages = messages
                 .child(
-                    row().child(glyph("ai", 15., c.blue)).child(
+                    row().child(glyph("dog-mark", 15., c.text)).child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("想怎么剪辑这段视频？"),
+                            .child("想怎么改这段视频？"),
                     ),
                 )
                 .child(
                     div()
                         .text_color(rgb(c.muted))
-                        .child("选择一项操作，或在下方输入要求。先预览改动，再应用到时间线。"),
+                        .flex_none()
+                        .text_size(ui(10.))
+                        .child(speech_review::context_labels(&self.project)),
                 );
-            for (i, label) in ["移除重复口误", "自动缩放", "在播放头添加标记"]
+            for (i, label) in ["智能剪辑", "移除重复口误", "在播放头添加标记", "自动运镜"]
                 .into_iter()
                 .enumerate()
             {
@@ -339,12 +327,10 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(c.wash)))
                         .child(glyph(
-                            if i == 0 {
-                                "scissors"
-                            } else if i == 1 {
-                                "fit-preview"
-                            } else {
-                                "bookmark"
+                            match i {
+                                0 | 1 => "scissors",
+                                2 => "bookmark",
+                                _ => "fit-preview",
                             },
                             13.,
                             c.blue,
@@ -355,11 +341,12 @@ impl Workspace {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.assistant.mode = Mode::Local;
                             s.field = Default::default();
-                            s.field.text = if i == 2 {
-                                "添加标记".into()
-                            } else {
-                                label.into()
-                            };
+                            s.field.text = match i {
+                                0 => "帮我智能剪辑这个项目。",
+                                2 => "添加标记",
+                                _ => label,
+                            }
+                            .into();
                             s.send_message(cx)
                         })),
                 );
@@ -482,6 +469,59 @@ impl Workspace {
             };
             messages = messages.child(item.flex_none());
         }
+        if let Some(job) = &a.job {
+            messages = messages.child(
+                row()
+                    .flex_none()
+                    .text_size(ui(10.))
+                    .text_color(rgb(c.blue))
+                    .child(glyph(
+                        if job.speech { "waveform" } else { "ai" },
+                        13.,
+                        c.blue,
+                    ))
+                    .child(div().flex_1().min_w_0().child(if job.speech {
+                        format!("正在分析口播\n00:00–{}", clock(self.project.duration()))
+                    } else {
+                        "正在等待助手响应".into()
+                    }))
+                    .child(format!("{} 秒", job.started.elapsed().as_secs())),
+            );
+        }
+        if self.project.cues.is_empty()
+            && a.job.is_none()
+            && a.applied.is_none()
+            && (a.current.messages.is_empty()
+                || a.current
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.user)
+                    .is_some_and(|m| m.mode == Mode::Local && plan::wants_speech(&m.text)))
+        {
+            messages = messages.child(
+                row()
+                    .id("local-speech")
+                    .flex_none()
+                    .py(ui(6.))
+                    .px(ui(8.))
+                    .rounded(ui(6.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(rgb(c.wash)))
+                    .child(glyph("waveform", 12., c.blue))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(ui(10.))
+                            .child("选本地模型分析口播并剪辑…"),
+                    )
+                    .tooltip(controls::tooltip(
+                        "使用 whisper.cpp 本地识别，字幕仅供分析，不写入工程",
+                        self.dark,
+                    ))
+                    .on_click(cx.listener(|s, _, _, cx| s.analyze_speech(cx))),
+            );
+        }
         if !a.current.log.is_empty() {
             messages = messages.child(
                 card()
@@ -510,9 +550,7 @@ impl Workspace {
                                 cx.notify()
                             })),
                     )
-                    .when(a.expanded, |d| {
-                        d.child(a.current.log.lines().skip(1).collect::<Vec<_>>().join("\n"))
-                    }),
+                    .when(a.expanded, |d| d.child(self.review_steps(cx))),
             );
         }
         let applied = a.may_undo(&self.revision, generation);
@@ -529,9 +567,7 @@ impl Workspace {
                                 "本轮修改待确认"
                             }),
                     )
-                    .when(!a.summary.is_empty(), |d| {
-                        d.child(div().text_color(rgb(c.muted)).child(a.summary.clone()))
-                    })
+                    .child(self.review_summary())
                     .child(
                         row()
                             .child(
@@ -567,7 +603,7 @@ impl Workspace {
                                             return;
                                         }
                                         if applied {
-                                            s.toggle_play()
+                                            s.play_review(generation)
                                         } else {
                                             s.accept_plan()
                                         }
@@ -709,7 +745,9 @@ impl Workspace {
                 .gap(ui(8.))
                 .p(ui(7.))
                 .child(self.field_view(
-                    if running {
+                    if a.job.as_ref().is_some_and(|j| j.speech) {
+                        "正在用本地模型分析口播…"
+                    } else if running {
                         "正在生成剪辑计划…"
                     } else if a.current.messages.is_empty() {
                         "输入剪辑要求…"
@@ -762,6 +800,8 @@ impl Workspace {
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     if s.assistant.job.is_some() {
                                         s.assistant.job = None;
+                                        s.assistant
+                                            .add(false, "已停止本轮分析，时间线未修改。".into());
                                         cx.notify()
                                     } else {
                                         s.submit_field(true, cx)

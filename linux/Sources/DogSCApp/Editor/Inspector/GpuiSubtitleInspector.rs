@@ -113,7 +113,7 @@ impl Ui<'_, '_> {
                 }
             })
             .h(ui(29.))
-            .pr(ui(1.5))
+            .pr(ui(2.))
             .child(
                 text("全部字幕的样式")
                     .text_size(ui(10.5))

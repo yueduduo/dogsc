@@ -17,6 +17,16 @@ pub struct RecordingHealth {
     pub warning: Option<String>,
 }
 
+/// Shared with the live setup meter. The Mac microphone recorder uses a
+/// -52 dBFS noise floor and a 0.62 exponent for quiet speech.
+pub(crate) fn microphone_level(db: f64) -> f64 {
+    if db.is_finite() {
+        ((db + 52.) / 52.).clamp(0., 1.).powf(0.62)
+    } else {
+        0.
+    }
+}
+
 #[derive(Default)]
 struct Quality {
     previous: Option<(Instant, u64, u64)>,
@@ -80,12 +90,7 @@ impl Measurements {
         if let Some((_, raw)) = line.split_once("lavfi.astats.Overall.RMS_level=") {
             if let Ok(db) = raw.trim().parse::<f64>() {
                 self.audio_at = Some(now);
-                // MicrophoneRecorder.swift uses a -52 dBFS floor.
-                self.level = if db.is_finite() {
-                    ((db + 52.) / 52.).clamp(0., 1.).powf(0.62)
-                } else {
-                    0.
-                };
+                self.level = microphone_level(db);
             }
             return true;
         }

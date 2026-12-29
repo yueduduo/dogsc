@@ -14,6 +14,8 @@ use std::{
 };
 #[path = "GpuiRecorderInput.rs"]
 mod editing;
+#[path = "MicrophoneRecorder.rs"]
+mod microphone;
 #[path = "RecorderSettings.rs"]
 mod preferences;
 #[path = "GpuiSelection.rs"]
@@ -115,6 +117,7 @@ enum Transfer {
 struct Recorder {
     page: Page,
     prefs: Settings,
+    meter: microphone::InputMeter,
     focus: FocusHandle,
     dark: bool,
     compact: bool,
@@ -233,6 +236,7 @@ impl Recorder {
             self.show(Page::Setup, w, cx);
         }
         self.waiting_for_editor = true;
+        self.meter.dismiss();
         w.minimize_window();
         cx.refresh_windows();
     }
@@ -297,6 +301,7 @@ impl Recorder {
         Self {
             page: Page::Setup,
             prefs,
+            meter: microphone::InputMeter::default(),
             focus,
             dark: matches!(
                 window.appearance(),
@@ -362,6 +367,11 @@ impl Recorder {
         }
     }
     fn show(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        if page == Page::Mic {
+            self.meter.open();
+        } else if page != Page::Setup || self.page != Page::Mic {
+            self.meter.dismiss();
+        }
         if page != Page::Preview {
             if let Some(camera) = self.camera.take() {
                 if let Some(image) = camera.image {
@@ -410,7 +420,8 @@ impl Recorder {
             Page::Quality => (358., 373.),
             Page::Preview => (502., 424.),
             Page::Targets => (358., menu_height(self.targets.len())),
-            Page::Mic | Page::Camera | Page::Audio => (358., menu_height(self.options.len() + 1)),
+            Page::Mic => (358., self.microphone_height()),
+            Page::Camera | Page::Audio => (358., menu_height(self.options.len() + 1)),
             Page::Freeze => (1., 1.),
             Page::Area => {
                 if let Some(a) = &self.selection {
@@ -446,7 +457,8 @@ impl Recorder {
             // Keep the buttons at their normal size on short displays.
             // Only the scrollable list, script or video viewport contracts.
             let fixed = match self.page {
-                Page::Menu | Page::Targets | Page::Audio | Page::Mic | Page::Camera => 150.,
+                Page::Mic => 164. + self.wave_height(),
+                Page::Menu | Page::Targets | Page::Audio | Page::Camera => 150.,
                 Page::Quality => 169.,
                 Page::Review => 168.,
                 Page::Preview | Page::Script => 194.,
@@ -648,6 +660,9 @@ impl Recorder {
             cx.notify();
         }
         let now = Instant::now();
+        if self.page == Page::Mic || (self.page == Page::Setup && self.meter.monitoring()) {
+            return self.tick_microphone(now, w, cx);
+        }
         if let Some(rx) = &self.transfer {
             let result = match rx.try_recv() {
                 Ok(done) => done,
@@ -693,6 +708,11 @@ impl Recorder {
                         }
                     }
                     let h = s.health();
+                    if s.paused() || h.microphone_interrupted {
+                        self.meter.value = 0.;
+                    } else {
+                        self.meter.update(h.microphone_level as f32);
+                    }
                     let warn = h
                         .warning
                         .or_else(|| h.microphone_interrupted.then(|| "麦克风录音已中断".into()));

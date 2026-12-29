@@ -16,7 +16,7 @@ fn pending(revision: &str) -> Pending {
     let request = local_plan(&p, 2., "添加标记").unwrap();
     Pending {
         revision: revision.into(),
-        plan: plan::preview(p, 2., &request).unwrap(),
+        plan: plan::preview(&p, 2., &request).unwrap(),
     }
 }
 
@@ -94,6 +94,8 @@ fn running_job_prevents_switch_delete_and_retry() {
     let cancel = Arc::new(AtomicBool::new(false));
     let (_tx, rx) = mpsc::channel();
     a.job = Some(Job {
+        speech: false,
+        started: Instant::now(),
         rx,
         revision: "v1".into(),
         cancel: cancel.clone(),
@@ -174,4 +176,16 @@ fn external_provider_requires_a_click_and_confirmed_retry() {
         assert_eq!(a.retry_request(1, a.generation).as_deref(), Some("生成"));
         assert!(a.confirm_retry.is_none() && a.job.is_none());
     }
+}
+
+#[test]
+fn assistant_home_counts_unique_project_assets_and_omits_empty_tracks() {
+    let mut p = pending("v1").plan.project;
+    p.split(3.).unwrap();
+    let labels = speech_review::context_labels(&p);
+    assert!(labels.contains("时长"));
+    assert!(labels.contains("1 个素材"));
+    assert!(labels.contains("1 处标记"));
+    assert!(!labels.contains("运镜"));
+    assert!(!labels.contains("字幕"));
 }
