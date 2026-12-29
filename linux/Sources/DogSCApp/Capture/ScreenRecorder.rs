@@ -7,6 +7,8 @@ mod native;
 pub use native::{CaptureCodec, CaptureEncoding, CaptureResolution};
 #[path = "RecordingCameraPreview.rs"]
 mod camera_preview;
+#[path = "CaptureSurfaceFilter.rs"]
+mod surface;
 #[path = "WindowCapture.rs"]
 mod window;
 pub(crate) use monitor::microphone_level;
@@ -22,6 +24,7 @@ use std::{
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+pub use surface::CaptureSurfaceFilter;
 use x11rb::{
     connection::Connection,
     protocol::xproto::{self, AtomEnum, ConnectionExt, MapState},
@@ -36,6 +39,7 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub struct Capture {
     pub rect: Option<Rect>,
     pub window: Option<u32>,
+    pub surface_filter: CaptureSurfaceFilter,
     pub fps: u32,
     pub encoding: CaptureEncoding,
     pub cursor: bool,
@@ -53,6 +57,7 @@ impl Default for Capture {
         Self {
             rect: None,
             window: None,
+            surface_filter: Default::default(),
             fps: 30,
             encoding: Default::default(),
             cursor: true,
@@ -346,7 +351,7 @@ fn command(
         id
     };
     let screen = rect.map(|(x, y, w, h)| {
-        if config.window.is_some() {
+        if config.window.is_some() || config.surface_filter.enabled() {
             return input(
                 "rawvideo",
                 "pipe:1",
@@ -466,7 +471,7 @@ pub struct Recorder {
     child: Child,
     monitor: monitor::Monitor,
     pointer: Option<Pointer>,
-    window: Option<window::Worker>,
+    video_worker: Option<window::Worker>,
     started: Instant,
     ended: Option<Duration>,
     outputs: Vec<(PathBuf, usize)>,
@@ -488,6 +493,13 @@ impl Recorder {
     ) -> Result<Self, String> {
         let rect = validate(&config)?;
         resolve_audio(&mut config)?;
+        // validate only returns a desktop rectangle for full-screen or area
+        // capture. An isolated window and a camera keep their own paths.
+        let surface = rect
+            .filter(|_| config.surface_filter.enabled())
+            .map(|bounds| surface::Desktop::open(bounds, config.surface_filter))
+            .transpose()
+            .map_err(|e| format!("无法启用 X11 录制画面过滤。{e}"))?;
         let window = config
             .window
             .map(window::Window::open)
@@ -531,7 +543,7 @@ impl Recorder {
                     .connect(&config, &mut cmd)
                     .map_err(|e| e.to_string())?;
                 (fd, writer.map(|out| Box::new(out) as Box<dyn Write + Send>))
-            } else if window.is_some() {
+            } else if window.is_some() || surface.is_some() {
                 let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
                 (Stdio::from(reader), Some(Box::new(writer)))
             } else {
@@ -556,7 +568,11 @@ impl Recorder {
             child,
             monitor,
             pointer,
-            window: window.zip(writer).map(|(w, out)| w.stream(out, config.fps)),
+            video_worker: match (window, surface, writer) {
+                (Some(w), _, Some(out)) => Some(w.stream(out, config.fps)),
+                (_, Some(s), Some(out)) => Some(s.stream(out, config.fps)),
+                _ => None,
+            },
             started,
             ended: None,
             outputs,
@@ -567,9 +583,15 @@ impl Recorder {
     pub fn running(&mut self) -> bool {
         self.ended.is_none()
             && matches!(self.child.try_wait(), Ok(None))
-            && self.window.as_ref().is_none_or(window::Worker::running)
+            && self
+                .video_worker
+                .as_ref()
+                .is_none_or(window::Worker::running)
     }
 
+    pub(crate) fn pointer_journal(&self) -> Option<std::sync::Arc<std::sync::Mutex<File>>> {
+        self.pointer.as_ref().map(|p| p.file.clone())
+    }
     pub fn elapsed(&self) -> f64 {
         self.ended
             .unwrap_or_else(|| self.started.elapsed())
@@ -593,10 +615,10 @@ impl Recorder {
         if self.ended.is_some() {
             return Ok(());
         }
-        let early = self.window.is_none() && !self.running();
+        let early = self.video_worker.is_none() && !self.running();
         self.ended = Some(self.started.elapsed());
-        if let Some(window) = &self.window {
-            window.shutdown();
+        if let Some(worker) = &self.video_worker {
+            worker.shutdown();
         }
         if let Some(mut stdin) = self.child.stdin.take() {
             let _ = stdin.write_all(b"q");
@@ -615,8 +637,8 @@ impl Recorder {
             }
         };
         self.monitor.finish();
-        if let Some(window) = self.window.take() {
-            window.join().map_err(|e| format!("窗口录制中断。{e}"))?;
+        if let Some(worker) = self.video_worker.take() {
+            worker.join().map_err(|e| format!("画面录制中断。{e}"))?;
         }
         if early || !status.success() {
             return Err(format!("录制中断 (FFmpeg {status}) {}", self.log_tail()));

@@ -116,6 +116,12 @@ impl AudioPlayer {
     }
 }
 
+struct Audition {
+    player: AudioPlayer,
+    _file: tempfile::NamedTempFile,
+    typing: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Mixer {
     players: HashMap<usize, AudioPlayer>,
@@ -123,23 +129,78 @@ pub(crate) struct Mixer {
     // across seeks, and rebuild on edits, undo or redo.
     snapshot: Weak<Project>,
     effects: Option<(tempfile::NamedTempFile, AudioClip)>,
-    audition: Option<(AudioPlayer, tempfile::NamedTempFile)>,
+    audition: Option<Audition>,
 }
 
 impl Mixer {
     pub(super) fn clear(&mut self) {
         self.players.clear();
+        self.stop_audition();
+    }
+
+    pub(crate) fn stop_audition(&mut self) {
         self.audition = None;
+    }
+
+    pub(crate) fn fade_audition(&mut self) {
+        let Some(sample) = self.audition.take() else {
+            return;
+        };
+        let level = sample.player.player.property::<f64>("volume");
+        // One short release per dismissal. Keep the WAV and pipeline alive
+        // only for the 22 ms ramp and the 4 ms output tail.
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            for step in 1..=11 {
+                std::thread::sleep(
+                    Duration::from_millis(step * 2).saturating_sub(started.elapsed()),
+                );
+                sample
+                    .player
+                    .player
+                    .set_property("volume", level * (11 - step) as f64 / 11.);
+            }
+            std::thread::sleep(Duration::from_millis(4));
+            drop(sample);
+        });
+    }
+
+    pub(crate) fn audition_progress(&self) -> Option<f32> {
+        let player = &self.audition.as_ref()?.player.player;
+        let position = player
+            .query_position::<gst::ClockTime>()
+            .unwrap_or_default();
+        let duration = player
+            .query_duration::<gst::ClockTime>()
+            .unwrap_or_default();
+        Some((position.nseconds() as f32 / duration.nseconds().max(1) as f32).min(1.))
     }
 
     fn listen(&mut self, click: Option<&str>, volume: f64) -> Result<()> {
         let file = crate::interaction::audition(click, volume)?;
+        self.preview(file, 1., false)
+    }
+
+    pub(crate) fn listen_typing(&mut self, name: &str, volume: f64) -> Result<()> {
+        self.clear();
+        if volume <= 0. {
+            return Ok(());
+        }
+        self.preview(crate::interaction::audition_typing(name)?, volume, true)
+    }
+
+    fn preview(&mut self, file: tempfile::NamedTempFile, volume: f64, typing: bool) -> Result<()> {
         let player = AudioPlayer::new(file.path())?;
+        player.player.set_property("volume", volume);
         player
             .player
             .set_state(gst::State::Playing)
             .map_err(|e| e.to_string())?;
-        self.audition = Some((player, file));
+        self.audition = Some(Audition {
+            player,
+            _file: file,
+            typing,
+        });
         Ok(())
     }
 
@@ -151,12 +212,17 @@ impl Mixer {
         rate: f64,
         volume: f64,
     ) -> Result<()> {
-        if let Some((player, _)) = &mut self.audition {
-            player.poll()?;
-            if playing || player.done || volume == 0. {
+        if let Some(sample) = &mut self.audition {
+            sample.player.poll()?;
+            let level = if sample.typing {
+                volume * project.interaction.sound_mix.typing_volume
+            } else {
+                volume
+            };
+            if playing || sample.player.done || level == 0. {
                 self.audition = None;
             } else {
-                player.player.set_property("volume", volume);
+                sample.player.player.set_property("volume", level);
             }
         }
         if !playing || volume == 0. {

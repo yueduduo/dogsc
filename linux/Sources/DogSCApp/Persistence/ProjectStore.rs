@@ -63,7 +63,9 @@ pub(crate) fn inside(root: &Path, relative: &str) -> Result<PathBuf> {
 
 fn load_pointer(source: &mut Source) -> Result<()> {
     if let Some(path) = &source.events {
-        source.pointer = crate::cursor::read(path)?;
+        let tracks = crate::cursor::read_tracks(path)?;
+        source.pointer = tracks.pointer;
+        source.keyboard = tracks.keyboard;
         source.clicks = source
             .pointer
             .iter()
@@ -289,7 +291,7 @@ impl Project {
             "target":{"position":{"x":s.x,"y":s.y},"scale":s.scale,"rotationX":s.rotation_x,"rotationY":s.rotation_y,
                 "rotationZ":s.rotation_z,"perspective":s.perspective}
         })).collect();
-        let data = json!({
+        let mut data = json!({
             "version":28,"title":self.title,"createdAt":self.created,"capture":sources[0]["capture"],
             "media":sources[0]["media"],"additionalSources":&sources[1..],
             "exportSettings":self.export_settings.encode(),
@@ -299,13 +301,14 @@ impl Project {
             "motion":{"lens":{"diagonalFocus":self.scene.diagonal_focus,"depth":self.scene.depth,"focusAngle":self.scene.focus_angle,"focusDirection":"手动",
                 "vignetteEnabled":self.scene.vignette_enabled,"vignetteStrength":self.scene.vignette_strength,
                 "texture":self.scene.texture,"textureStrength":self.scene.texture_strength,"scanlineStrength":self.scene.scanline_strength}},
-            "audio":{"isSystemMuted":self.system_muted,"isMicrophoneMuted":self.mic_muted,"systemVolume":self.system_volume,"microphoneVolume":self.mic_volume,"clickSounds":self.interaction.click_sounds,"motionSounds":self.interaction.motion_sounds,"soundMix":self.interaction.sound_mix},
+            "audio":{"isSystemMuted":self.system_muted,"isMicrophoneMuted":self.mic_muted,"systemVolume":self.system_volume,"microphoneVolume":self.mic_volume,"clickSounds":self.interaction.click_sounds,"typingSounds":self.interaction.typing_sounds,"motionSounds":self.interaction.motion_sounds,"soundMix":self.interaction.sound_mix},
             "recordingMarkers":markers,"timeline":{"sourceSequence":{"kind":"edited","segments":segments},
                 "primarySegmentAudioOverrides":overrides,"screenMotionClips":shots,
                 "zoomClips":zooms,"subtitleCues":cues,"mosaicClips":masks,"stickerClips":stickers,"videoClips":videos,
                 "subtitleStyle":self.subtitle,"audioClips":audio},
             "dogscLinux":{"version":1,"background":self.background,"scene":self.scene}
         });
+        self.encode_keyboard(&mut data["timeline"])?;
         // Preserve Mac projects (unrepresented settings, effects and tracks) by
         // saving the Linux edit separately. Atomic replace on the same volume.
         let mut f = tempfile::NamedTempFile::new_in(&root).map_err(|e| e.to_string())?;
@@ -465,6 +468,7 @@ impl Project {
                         inserted::decode(&mut p, s, start + duration)?
                     };
                     p.segments.push(Segment {
+                        keyboard: Default::default(),
                         crop,
                         audio: match s["id"].as_str().and_then(|id| overrides.remove(id)) {
                             Some(value) => serde_json::from_value(value.clone())
@@ -482,6 +486,7 @@ impl Project {
             None if seq.is_null() => (),
             _ => return Err("未知的主轨道类型".into()),
         }
+        p.decode_keyboard(timeline)?;
         if !overrides.is_empty() {
             return Err("无法将片段音量对应到主轨".into());
         }

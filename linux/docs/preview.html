@@ -47,6 +47,10 @@ footer{margin-top:13px;gap:6px}.controls{gap:3px}
 @media(min-width:941px){#pair.side.dialog{grid-template-columns:repeat(2,minmax(0,min(50% - 6px,100dvh - 220px)));justify-content:center}}
 #mac h2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
 #mac p{font-size:13px}
+#film{width:min(100% - 32px,1280px);padding:12px;border:0;border-radius:14px;color:inherit}
+#film::backdrop{background:#10151dbf}
+#film video{display:block;width:100%;max-height:calc(100dvh - 108px);background:#111;border-radius:7px}
+#film form{display:flex;align-items:center;justify-content:space-between;padding-bottom:10px}
 @media(max-width:940px){#pair.side{grid-template-columns:100%}}
 </style>
 <main>
@@ -62,12 +66,16 @@ footer{margin-top:13px;gap:6px}.controls{gap:3px}
 </div>
 <footer>
 <div class="controls"><button id="prev" aria-label="上一张">←</button><span id="count"></span><button id="next" aria-label="下一张">→</button><strong id="title"></strong></div>
-<div class="controls"><button id="compare" aria-pressed="false" hidden>对照演示帧</button><button id="scale" aria-pressed="false">原始像素</button><a id="source">打开原图</a></div>
+<div class="controls"><button id="play" hidden>播放 9 秒成片</button><button id="compare" aria-pressed="false" hidden>对照演示帧</button><button id="scale" aria-pressed="false">原始像素</button><a id="source">打开原图</a></div>
 </footer>
 <p id="caption" aria-live="polite"></p>
 </div>
 </section>
 </main>
+<dialog id="film" aria-labelledby="filmTitle">
+<form method="dialog"><strong id="filmTitle">按键提示 · 1080p 60 帧</strong><button>关闭</button></form>
+<video src="images/keyboard.mp4" controls playsinline preload="none" aria-label="原始录屏配合模拟按键活动，Linux 版实际导出"></video>
+</dialog>
 <script src="video/comparisons.js"></script>
 <script>
 const views=[
@@ -92,6 +100,9 @@ const views=[
  ['tip','悬停提示','tooltip','把光标停在窗口最大化按钮，检查提示框的边缘和对比度。'],
  ['experience','体验设置','experience-overview@2x','在剪辑台或录制条按 Ctrl+, 打开独立窗口。下方的入口可切换详情页，Esc 返回。'],
  ['recording','录制设置','experience-recording@2x','选择下次录制的麦克风、摄像头悬浮窗、帧率与倒计时。整屏和区域录制会收起相机预览，避免画面重复。'],
+ ['filters','按键与桌面','experience-filters@2x','按 End 查看录制选项。键盘提示只识别 DogSC 编辑器的操作。桌面过滤在成片中遮住图标、壁纸或标准程序坞。'],
+ ['keyboard','正在输入','keyboard@2x','点击画布右上角的提示，展开按键轨。可调整样式、分割、隐藏、静音或移除。成片来自带模拟按键活动的测试工程。'],
+ ['shortcut','快捷键提示','shortcut@2x','用原版符号显示复制、保存等操作。右侧可以改提示大小及透明度。同一份工程也能单独管理打字声。'],
  ['editSettings','编辑与导出','experience-editor@2x','切换预览清晰度、吸附和悬停扫视。可恢复编辑器布局，并为新工程选择默认导出分辨率。'],
  ['cache','导出缓存','experience-cache@2x','查看当前项目和其他项目的缓存量。可更改缓存上限，清理时会保留当前工程和正在导出的分段。'],
  ['keys','快捷键','experience-shortcuts@2x','在剪辑台按 Ctrl+/。可搜索操作、改键或恢复默认值。组合键有冲突时会提示原因。'],
@@ -109,7 +120,7 @@ const byId=id=>document.getElementById(id),stage=byId('stage'),shot=byId('shot')
 let current=0,comparing=new URLSearchParams(location.search).has('compare'),loadFrames;
 const video=byId('sample'), compare=byId('compare');
 // Screen coordinates are from the original 3836 × 2160 picture, before scaling.
-const windows={experience:[1571,702,693],recording:[1547,650,760],aiSettings:[1314,525,997]};
+const windows={experience:[1571,702,693],recording:[1547,650,760],filters:[1347,218,1318],aiSettings:[1314,525,997]};
 let focusWindow=true;
 function framing(){
  const rect=windows[views[current][0]],focus=byId('focus'),screen=byId('viewport');
@@ -177,9 +188,14 @@ function scale(enabled){
  byId('scale').textContent=enabled?'适应窗口':'原始像素';
  stage.scrollTo(0,0)
 }
+const film=byId('film'),demo=film.querySelector('video');
+byId('play').onclick=()=>{film.showModal();demo.currentTime=0;demo.play().catch(()=>{})};
+film.onclose=()=>demo.pause();
 function show(){
+ if(film.open)film.close();
  current=Math.max(0,views.findIndex(([id])=>id===location.hash.slice(1)));
- const [,title,file,caption]=views[current];
+ const [id,title,file,caption]=views[current];
+ byId('play').hidden=id!=='keyboard'&&id!=='shortcut';
  const url='images/'+file+'.png';
  shot.alt='DogSC GPUI · '+title;
  shot.src=url;byId('source').href=url;
@@ -203,7 +219,7 @@ byId('prev').onclick=()=>go(-1);byId('next').onclick=()=>go(1);
 byId('scale').onclick=shot.onclick=()=>scale(!stage.classList.contains('full'));
 window.addEventListener('hashchange',show);
 window.addEventListener('keydown',e=>{
- if(e.altKey||e.ctrlKey||e.metaKey)return;
+ if(film.open||e.altKey||e.ctrlKey||e.metaKey)return;
  if(e.key==='Escape')scale(false);
  if(!stage.classList.contains('full')&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();go(e.key==='ArrowLeft'?-1:1)}
 });

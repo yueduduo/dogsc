@@ -254,7 +254,7 @@ fn noise(x: u32, y: u32, t: u32) -> f32 {
 
 // Linear-time separable blur. A moving window avoids radius-dependent work
 // and never samples outside the already masked source image.
-fn blur(pixels: &[Pixel], w: usize, h: usize, r: usize) -> Vec<Pixel> {
+pub(super) fn blur(pixels: &[Pixel], w: usize, h: usize, r: usize) -> Vec<Pixel> {
     let pass = |src: &[Pixel], dst: &mut [Pixel], len: usize, step: usize, base: usize| {
         let mut sum = [0_u32; 3];
         for (n, out) in (base..).step_by(step).take(len).enumerate() {

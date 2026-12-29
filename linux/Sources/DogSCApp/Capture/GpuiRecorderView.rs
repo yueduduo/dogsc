@@ -720,6 +720,20 @@ impl Recorder {
                 .child(elapsed_label(s.elapsed())),
         );
         if !compact {
+            if self
+                .take_preferences
+                .as_ref()
+                .is_some_and(|prefs| prefs.keyboard_hints && prefs.source_mode < 3)
+            {
+                bar = bar.child(
+                    div()
+                        .w(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(glyph("keyboard", 14., p.muted)),
+                );
+            }
             let mut meter = row().w(px(28.)).justify_center();
             if self.prefs.mic.is_some() && !h.microphone_interrupted {
                 meter = meter.child(self.level_bars(14.));

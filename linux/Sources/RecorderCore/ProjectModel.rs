@@ -14,6 +14,7 @@ const EPS: f64 = 1e-6;
 
 #[derive(Clone, Debug, Default)]
 pub struct Source {
+    pub keyboard: std::sync::Arc<[crate::keyboard::Event]>,
     /// Swift main-track inserts have their own media clock and decoration.
     /// Only recordings are persisted in additionalSources.
     pub inserted: Option<InsertedMedia>,
@@ -39,6 +40,8 @@ pub struct Source {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Segment {
+    #[serde(default, skip_serializing_if = "crate::keyboard::Edits::is_empty")]
+    pub keyboard: crate::keyboard::Edits,
     /// This occurrence overrides the shared source framing, even after a split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<[f64; 4]>,
@@ -221,6 +224,8 @@ pub struct AudioClip {
 
 #[derive(Clone, Debug)]
 pub struct Project {
+    pub show_keyboard: bool,
+    pub keyboard_style: crate::keyboard::Style,
     pub export_settings: crate::export::VideoSettings,
     pub interaction: crate::interaction::Settings,
     pub cursor: crate::cursor::CursorStyle,
@@ -258,12 +263,15 @@ impl Project {
             .into_owned();
         let duration = source.duration;
         Self {
+            show_keyboard: false,
+            keyboard_style: Default::default(),
             export_settings: crate::export::VideoSettings::for_new_project(),
             root,
             cursor: Default::default(),
             interaction: Default::default(),
             sources: vec![source],
             segments: vec![Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 0,

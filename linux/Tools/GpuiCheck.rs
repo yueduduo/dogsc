@@ -13,6 +13,8 @@ use x11rb::{
     protocol::{xproto::*, xtest::ConnectionExt as _},
     rust_connection::RustConnection,
 };
+#[path = "../Tests/DogSCAppTests/KeyboardHintProbe.rs"]
+mod hints;
 #[path = "../Tests/DogSCAppTests/EditorIconLayoutTests.rs"]
 mod layout;
 #[path = "../Tests/DogSCAppTests/CaptureGpuiScaleProbe.rs"]
@@ -579,7 +581,12 @@ fn wait(ms: u64) {
 }
 fn main() {
     if let Some(dir) = env::args_os().nth(1) {
-        println!("{}", sample(Path::new(&dir), false).display());
+        let root = if env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--hints")) {
+            hints::sample_project(Path::new(&dir))
+        } else {
+            sample(Path::new(&dir), false)
+        };
+        println!("{}", root.display());
         return;
     }
     assert_eq!(
@@ -601,6 +608,12 @@ fn main() {
         display.check_pinyin(&project);
         return;
     }
+    if env::var("DOGSC_TEST_HINTS").as_deref() == Ok("1") {
+        if scale.fract() == 0. {
+            hints::run(&bin, scale as i16);
+        }
+        return;
+    }
     if env::var("DOGSC_TEST_SETTINGS").as_deref() == Ok("1") {
         if scale.fract() == 0. {
             settings::run(&bin, scale as i16);
@@ -613,6 +626,7 @@ fn main() {
     }
     let scale = scale as i16;
     settings::run(&bin, scale);
+    hints::run(&bin, scale);
     for motion in [false, true] {
         let project = sample(tmp.path(), motion);
         let editor = Editor(Command::new(&bin).arg("gui").arg(&project).spawn().unwrap());

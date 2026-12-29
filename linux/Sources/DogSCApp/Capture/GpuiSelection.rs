@@ -9,6 +9,7 @@ use x11rb::{
 // GPUI falls back to server decorations when X11 has no compositor. Keep
 // the recorder frameless in both paths and let the WM move the grip.
 pub(super) fn initialize(w: &Window) {
+    placement::set_icon(Some(title(w)));
     set_above(w, true);
 }
 pub(super) fn set_above(w: &Window, above_windows: bool) {

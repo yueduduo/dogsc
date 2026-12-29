@@ -1454,6 +1454,7 @@ impl Workspace {
                 ("显示素材栏", Command::Left, self.left),
                 ("显示检查器", Command::Right, self.right),
                 ("画布与摄像头", Command::Open(Tab::Style), false),
+                ("按键提示", Command::Open(Tab::Keyboard), false),
                 ("还原面板布局", Command::ResetPanels, false),
                 ("体验设置…", Command::Experience, false),
             ],

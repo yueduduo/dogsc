@@ -4,6 +4,8 @@ use super::*;
 use crate::project::{Cue, Result as ProjectResult};
 #[path = "GpuiInsertedMediaInspector.rs"]
 mod inserted;
+#[path = "EditorInspectorKeyboardControls.rs"]
+mod keyboard_controls;
 #[path = "../Library/GpuiLibrary.rs"]
 pub(in crate::workspace) mod library;
 #[path = "GpuiSubtitleInspector.rs"]
@@ -158,9 +160,11 @@ impl Ui<'_, '_> {
             .text_size(ui(10.))
     }
     fn property(&self, name: &'static str) -> Div {
+        // Short labels keep the 55 pt column. A longer label uses its
+        // measured width plus a gap, so it never shares a slider's hit area.
         row()
             .h(ui(22.))
-            .child(self.label(name).w(ui(55.)).flex_none())
+            .child(self.label(name).min_w(ui(48.)).mr(ui(7.)))
     }
     fn switch(
         &self,
@@ -577,6 +581,9 @@ impl Workspace {
         if self.active == Tab::Subtitle {
             return widgets.caption_list(self);
         }
+        if self.active == Tab::Keyboard {
+            return widgets.keyboard_list(self);
+        }
         widgets.list(self)
     }
     pub(super) fn right_panel(
@@ -593,6 +600,9 @@ impl Workspace {
         };
         if self.active == Tab::Subtitle {
             return widgets.caption_fields(self);
+        }
+        if self.active == Tab::Keyboard {
+            return widgets.keyboard_fields(self);
         }
         if matches!(self.active, Tab::Sticker | Tab::Title) {
             if let Some(i) = self.selected.filter(|i| *i < self.project.stickers.len()) {
@@ -615,6 +625,7 @@ fn tab_name(tab: Tab) -> &'static str {
         Tab::Mask => "遮罩",
         Tab::Video => "画中画",
         Tab::Style => "画布",
+        Tab::Keyboard => "按键",
         Tab::Assistant => "助手",
     }
 }
@@ -935,8 +946,11 @@ impl Ui<'_, '_> {
                 }
                 body =
                     body.child(self.section("clip-canvas", "画布", "layout", self.appearance(p)));
+                if p.has_keyboard_activity() {
+                    body = body.child(self.keyboard_link(e));
+                }
             }
-            Tab::Style => body = body.child(self.appearance(p)),
+            Tab::Style => body = body.child(self.appearance(p)).child(self.keyboard_link(e)),
             Tab::Sound => {
                 body = body
                     .child(self.switch("麦克风静音", p.mic_muted, |p| {

@@ -199,6 +199,7 @@ pub(crate) enum Tab {
     Video,
     Style,
     Sound,
+    Keyboard,
 }
 
 struct Editor {
@@ -683,7 +684,7 @@ impl Editor {
                 }
             }
             Tab::Zoom | Tab::Mask | Tab::Sticker => self.interval_fields(None),
-            Tab::Sound | Tab::Style => self.style_fields(),
+            Tab::Sound | Tab::Style | Tab::Keyboard => self.style_fields(),
         }
         self.panel.show_all();
         self.inspector.show_all();

@@ -198,7 +198,18 @@ impl Clock {
                     b = mid;
                 }
             }
-            item["time"] = serde_json::json!(b);
+            if !item["keyboardActivity"].is_null() {
+                // Only the closed set of anonymous activity tags belongs on this
+                // track. Do not mirror extraneous data into the aligned file.
+                let Ok(activity) = serde_json::from_value::<crate::keyboard::Activity>(
+                    item["keyboardActivity"].take(),
+                ) else {
+                    continue;
+                };
+                item = serde_json::json!({"time":b,"keyboardActivity":activity});
+            } else {
+                item["time"] = serde_json::json!(b);
+            }
             writeln!(file, "{item}").map_err(|e| e.to_string())?;
         }
         Ok(())

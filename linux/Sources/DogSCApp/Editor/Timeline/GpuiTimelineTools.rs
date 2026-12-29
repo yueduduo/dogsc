@@ -5,6 +5,7 @@ use actions::Command;
 pub(super) enum Menu {
     Primary(usize),
     Item(Track, usize),
+    Keyboard(usize),
     Speed(usize),
     Add,
     Tracks,
@@ -296,6 +297,31 @@ impl Workspace {
                 ));
                 rows
             }
+            Menu::Item(Track::Keyboard, i) => {
+                use keyboard::KeyAction as K;
+                let Some(&clip) = p.keyboard_clips().get(i) else {
+                    return Vec::new();
+                };
+                let edit = !t.locks.contains(&Track::Keyboard);
+                let action = |op: K| item(op.title(clip), "", C::Keyboard(i, op), edit);
+                let mut rows = vec![
+                    item(K::Select.title(clip), "", C::Menu(Menu::Keyboard(i)), true),
+                    Row::Rule,
+                    action(K::Show),
+                ];
+                if clip.activity == crate::keyboard::Activity::Typing {
+                    rows.push(action(K::Mute))
+                }
+                rows.push(action(K::Remove));
+                rows.push(Row::Rule);
+                rows.push(item(
+                    K::Preview.title(clip),
+                    "",
+                    C::Keyboard(i, K::Preview),
+                    t.preview.is_none(),
+                ));
+                rows
+            }
             Menu::Item(lane, i) => {
                 let edit = !t.locks.contains(&lane);
                 let copied = matches!(
@@ -429,6 +455,9 @@ impl Workspace {
         position: Point<Pixels>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        if let Menu::Keyboard(index) = menu {
+            return self.keyboard_popup(index, position, cx);
+        }
         let target = match menu {
             Menu::Primary(i) | Menu::Speed(i) => Some(i),
             _ => None,
@@ -688,9 +717,18 @@ impl Workspace {
         };
         let (current, source) = self.project.locate(self.position);
         let clip = &self.project.segments[current];
-        let split = !t.locks.contains(&Track::Clip)
-            && source - clip.start > 1e-6
-            && clip.start + clip.duration - source > 1e-6;
+        let split = if self.active == Tab::Keyboard {
+            !t.locked(Tab::Keyboard)
+                && self.selected.is_some_and(|i| {
+                    self.project.keyboard_clips().get(i).is_some_and(|hint| {
+                        self.position - hint.start >= 0.05 && hint.end - self.position >= 0.05
+                    })
+                })
+        } else {
+            !t.locks.contains(&Track::Clip)
+                && source - clip.start > 1e-6
+                && clip.start + clip.duration - source > 1e-6
+        };
         let active = track(self.active);
         let delete = t.markers.selected.is_some()
             || t.multiple.as_ref().map_or_else(
@@ -749,7 +787,7 @@ impl Workspace {
                 "复制片段",
                 C::Copy,
                 false,
-                true,
+                self.active != Tab::Keyboard,
             ))
             .child(button(
                 "timeline-trash",

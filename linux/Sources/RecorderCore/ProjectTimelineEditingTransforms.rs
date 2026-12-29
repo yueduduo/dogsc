@@ -18,7 +18,9 @@ impl Project {
         if before <= EPS || s.duration - before <= EPS {
             return Err("请在片段内部切分".into());
         }
+        let right = s.keyboard.split(pos);
         let after = Segment {
+            keyboard: right,
             start: pos,
             duration: s.duration - before,
             ..s.clone()

@@ -37,6 +37,7 @@ pub(crate) fn timings(p: &Project, lane: Tab) -> Vec<(f64, f64)> {
                 .collect()
         }
         Tab::Subtitle => ranges!(p.cues),
+        Tab::Keyboard => ranges!(p.keyboard_clips()),
         Tab::Zoom => ranges!(p.zooms),
         Tab::Motion => ranges!(p.screen_motions),
         Tab::Mask => ranges!(p.masks),
@@ -129,7 +130,8 @@ impl MultiSelection {
         for lane in rows
             .iter()
             .map(|r| r.tab)
-            .filter(|lane| !locks.contains(lane))
+            // Key hints already follow their primary recording during group edits.
+            .filter(|lane| *lane != Tab::Keyboard && !locks.contains(lane))
         {
             out.rows[row(lane)].extend(0..timings(p, lane).len());
         }
@@ -193,6 +195,9 @@ impl MultiSelection {
         remove!(stickers, Sticker);
         remove!(audio_clips, Sound);
         remove!(video_clips, Video);
+        for &i in self.on(Tab::Keyboard).iter().rev() {
+            p.edit_keyboard(i, false, false, true)?;
+        }
         let primary = self.on(Tab::Clip);
         if let Some(&first) = primary.first().filter(|_| p.segments.len() > 1) {
             let at = p.segments[..first].iter().map(|s| s.length()).sum();
@@ -221,7 +226,10 @@ pub(crate) struct Marquee {
 impl Marquee {
     pub(crate) fn new(p: &Project, rows: &[Lane], locks: &[Tab], base: MultiSelection) -> Self {
         let mut targets = Vec::new();
-        for row in rows.iter().filter(|r| !locks.contains(&r.tab)) {
+        for row in rows
+            .iter()
+            .filter(|r| r.tab != Tab::Keyboard && !locks.contains(&r.tab))
+        {
             for (i, (a, b)) in timings(p, row.tab).into_iter().enumerate() {
                 targets.push((
                     (row.tab, i),

@@ -178,6 +178,7 @@ impl Movement {
 }
 
 pub(super) struct Pointer {
+    pub(super) file: Arc<Mutex<File>>,
     buttons: Option<Buttons>,
     movement: Option<Movement>,
 }
@@ -195,12 +196,17 @@ impl Pointer {
             rect,
             window: config.window,
         };
+        let file = journal.file.clone();
         let movement = config
             .cursor
             .then(|| Movement::start(journal.clone()))
             .transpose()?;
         let buttons = config.clicks.then(|| Buttons::start(journal)).transpose()?;
-        Ok(Self { buttons, movement })
+        Ok(Self {
+            file,
+            buttons,
+            movement,
+        })
     }
     pub(super) fn stop(self) -> Fallible<Vec<Click>> {
         let movement = self.movement.map(Movement::stop).transpose();

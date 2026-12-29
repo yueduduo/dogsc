@@ -1,5 +1,7 @@
 //! A normalized viewport keeps horizontal scrolling independent of project duration.
 use super::*;
+#[path = "EditorKeyboardLane.rs"]
+mod keyboard_lane;
 #[path = "EditorTimelineOverview.rs"]
 pub(crate) mod overview;
 #[path = "TimelinePreview.rs"]
@@ -22,7 +24,8 @@ pub(crate) const LOCK: f64 = EYE - ACTION;
 pub(crate) const RULER_HEIGHT: f64 = 25.5;
 pub(crate) const MAIN_HEIGHT: f64 = 73.;
 const ACCENT: u32 = 0x155fc3;
-pub(crate) const ROWS: [(Tab, f64, &str); 8] = [
+pub(crate) const ROWS: [(Tab, f64, &str); 9] = [
+    (Tab::Keyboard, 34. * UNIT, "按键"),
     (Tab::Subtitle, 32., "字幕"),
     (Tab::Clip, MAIN_HEIGHT, "画面"),
     (Tab::Zoom, 29., "运镜"),
@@ -86,13 +89,16 @@ pub(crate) fn lanes(project: &Project, active: Tab, hidden: &[Tab]) -> Vec<Lane>
     let mut rows = ROWS;
     if animations {
         // The Mac animation lane sits above the main recording.
-        rows.sort_by_key(|(tab, _, _)| !matches!(tab, Tab::Subtitle | Tab::Sticker));
+        rows.sort_by_key(|(tab, _, _)| {
+            !matches!(tab, Tab::Keyboard | Tab::Subtitle | Tab::Sticker)
+        });
     }
     let mut top = RULER_HEIGHT;
     rows.into_iter()
         .filter_map(|(tab, height, name)| {
             let (icon, populated) = match tab {
                 Tab::Clip => ("timeline-picture-track", true),
+                Tab::Keyboard => ("keyboard", project.has_keyboard_activity()),
                 Tab::Subtitle => ("timeline-caption", !animations || !project.cues.is_empty()),
                 Tab::Zoom => ("timeline-zoom", true),
                 Tab::Motion => ("timeline-cube", !project.screen_motions.is_empty()),
@@ -102,7 +108,7 @@ pub(crate) fn lanes(project: &Project, active: Tab, hidden: &[Tab]) -> Vec<Lane>
                 Tab::Sticker => (sticker.1, !project.stickers.is_empty()),
                 Tab::Style => return None,
             };
-            if hidden.contains(&tab) || !(populated || active == tab) {
+            if hidden.contains(&tab) || !(populated || (active == tab && tab != Tab::Keyboard)) {
                 return None;
             }
             let name = if tab == Tab::Sticker { sticker.0 } else { name };
@@ -227,7 +233,11 @@ pub(crate) struct Drag {
 impl Drag {
     pub(crate) fn range(self, duration: f64) -> (f64, f64) {
         let (a, b) = (self.start, self.end);
-        let min = (b - a).min(0.02);
+        let min = (b - a).min(if self.tab == Tab::Keyboard {
+            0.05
+        } else {
+            0.02
+        });
         let trim_only = matches!(self.tab, Tab::Clip | Tab::Sound | Tab::Video);
         match self.action {
             Action::Speed(source_duration) => (
@@ -323,6 +333,13 @@ impl Drag {
                 audio.fade_out = audio.fade_out.min(b - a);
             }
             Tab::Style => return Err("请选择轨道片段".into()),
+            Tab::Keyboard => {
+                let selected = p.adjust_keyboard(i, a, b, None)?;
+                return Ok((
+                    if self.action == Action::In { a } else { b },
+                    Some(selected),
+                ));
+            }
         }
         Ok(((a + b) * 0.5, Some(i)))
     }
@@ -346,6 +363,7 @@ pub(crate) fn at_time(p: &Project, tab: Tab, time: f64) -> Option<(usize, f64, f
             Some((i, start, start + p.segments[i].length()))
         }
         Tab::Subtitle => hit!(p.cues),
+        Tab::Keyboard => hit!(p.keyboard_clips()),
         Tab::Zoom => hit!(p.zooms),
         Tab::Motion => hit!(p.screen_motions),
         Tab::Mask => hit!(p.masks),
@@ -1167,7 +1185,7 @@ impl Editor {
         let project = self.project.clone();
         let scene = TimelinePaint::from_editor(self, &project);
         // Paint from the immutable project snapshot, keeping the tile cache mutable.
-        scene.draw(cr, &mut self.thumbnails, true);
+        scene.draw(cr, &mut self.thumbnails, true, None);
     }
 }
 
@@ -1290,6 +1308,7 @@ impl<'a> TimelinePaint<'a> {
         cr: &Context,
         thumbnails: &mut thumbnails::Thumbnails,
         include_playhead: bool,
+        keyboard_hover: Option<usize>,
     ) {
         let p = self.project;
         let left = self.view.left();
@@ -1392,6 +1411,9 @@ impl<'a> TimelinePaint<'a> {
         let _ = cr.save();
         cr.rectangle(0., RULER_HEIGHT - 1.25, width, height);
         cr.clip();
+        if let Some(row) = rows.iter().find(|row| row.tab == Tab::Keyboard) {
+            self.draw_keyboard_lane(cr, *row, ratio, offset, keyboard_hover);
+        }
         let mut tag = |tab: Tab, i: usize, a: f64, b: f64, value: &str| {
             let Some(row) = rows.iter().find(|row| row.tab == tab) else {
                 return;
@@ -1670,7 +1692,10 @@ impl<'a> TimelinePaint<'a> {
                 2.,
             );
         }
-        if let Some(drag) = self.timeline_drag.filter(|d| d.delta.abs() * ratio >= 3.) {
+        if let Some(drag) = self
+            .timeline_drag
+            .filter(|d| d.tab != Tab::Keyboard && d.delta.abs() * ratio >= 3.)
+        {
             let (a, b) = drag.range(p.duration());
             let (top, bottom) = if drag.action == Action::Marker {
                 (0., RULER_HEIGHT)

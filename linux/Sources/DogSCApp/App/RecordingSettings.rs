@@ -270,12 +270,6 @@ impl SettingsView {
     }
     pub(super) fn recording_page(&self, cx: &Context<Self>) -> Div {
         let prefs = &self.recorder;
-        let unavailable = || {
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(palette(self.dark).muted))
-                .child("暂不支持")
-        };
         div()
             .flex_none()
             .flex()
@@ -318,8 +312,11 @@ impl SettingsView {
                     ))
                     .child(self.recording_row(
                         "记录键盘提示",
-                        "Linux 版只响应录制快捷键，不记录键盘输入。",
-                        unavailable(),
+                        "仅记录被录制的 DogSC 编辑器中的操作类型，不保存输入内容。",
+                        self.toggle("record-keyboard", prefs.keyboard_hints, cx, |s, _, cx| {
+                            s.recorder.keyboard_hints = !s.recorder.keyboard_hints;
+                            s.save_recorder(cx);
+                        }),
                     ))
                     .child(self.recording_row(
                         "录完直接进入剪辑台",
@@ -348,9 +345,26 @@ impl SettingsView {
                             s.save_recorder(cx);
                         }),
                     ))
-                    .child(self.recording_row("隐藏桌面图标", "需通过桌面环境配置", unavailable()))
-                    .child(self.recording_row("隐藏程序坞", "需通过桌面环境配置", unavailable())),
+                    .child(self.recording_row(
+                        "隐藏桌面图标",
+                        "录屏时用纯色替换桌面图标和壁纸",
+                        self.toggle("record-hide-desktop", prefs.hide_desktop, cx, |s, _, cx| {
+                            s.recorder.hide_desktop = !s.recorder.hide_desktop;
+                            s.save_recorder(cx);
+                        }),
+                    ))
+                    .child(self.recording_row(
+                        "隐藏程序坞",
+                        "用纯色遮住 X11 标准程序坞和面板",
+                        self.toggle("record-hide-dock", prefs.hide_dock, cx, |s, _, cx| {
+                            s.recorder.hide_dock = !s.recorder.hide_dock;
+                            s.save_recorder(cx);
+                        }),
+                    )),
             )
+            .child(self.note(
+                "仅影响屏幕及区域录制。开启任一隐藏选项时，录制条同样用纯色遮住；全部关闭时使用 x11grab，恢复录制条可能入镜。",
+            ))
     }
 }
 

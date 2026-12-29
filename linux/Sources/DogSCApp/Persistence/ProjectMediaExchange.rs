@@ -119,6 +119,7 @@ impl Project {
         }
         let source = Self::copy_additional_video(&self.root, probe(path)?)?;
         self.segments.push(Segment {
+            keyboard: Default::default(),
             crop: None,
             audio: Default::default(),
             source: self.sources.len(),

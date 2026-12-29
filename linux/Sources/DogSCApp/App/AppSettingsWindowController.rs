@@ -118,7 +118,9 @@ pub(in crate::workspace) fn open(section: Section, cx: &mut App) -> ProjectResul
         let _ = win.update(cx, move |s, w, cx| {
             s.current_package = package;
             s.owner = id;
+            placement::set_icon(Some(TITLE));
             w.on_next_frame(move |w, _| {
+                placement::set_icon(Some(TITLE));
                 if !w.is_maximized() && !w.is_fullscreen() {
                     placement::place(TITLE, w, center(screen, editor_bounds, w.viewport_size()));
                 }

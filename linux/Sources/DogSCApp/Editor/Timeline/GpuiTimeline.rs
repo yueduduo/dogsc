@@ -18,6 +18,8 @@ use std::cell::{Cell, RefCell};
 
 #[path = "GpuiTimelineActions.rs"]
 mod actions;
+#[path = "EditorKeyboardTimeline.rs"]
+pub(in crate::workspace) mod keyboard;
 #[path = "EditorTimelineMarkerEditing.rs"]
 mod marker_edit;
 #[path = "EditorTimelineRecordingMarkers.rs"]
@@ -43,6 +45,7 @@ const TOOLBAR: f32 = 35.;
 fn track(tab: Tab) -> Track {
     match tab {
         Tab::Clip => Track::Clip,
+        Tab::Keyboard => Track::Keyboard,
         Tab::Subtitle => Track::Subtitle,
         Tab::Zoom => Track::Zoom,
         Tab::Motion => Track::Motion,
@@ -57,6 +60,7 @@ fn track(tab: Tab) -> Track {
 fn tab(track: Track) -> Tab {
     match track {
         Track::Clip => Tab::Clip,
+        Track::Keyboard => Tab::Keyboard,
         Track::Subtitle => Tab::Subtitle,
         Track::Zoom => Tab::Zoom,
         Track::Motion => Tab::Motion,
@@ -106,6 +110,7 @@ enum Gesture {
 // moving playhead. An idle editor never allocates another atlas entry.
 #[derive(PartialEq)]
 struct FrameKey {
+    keyboard_hover: Option<usize>,
     editing_marker: Option<usize>,
     overview_hovered: bool,
     overview_pressed: bool,
@@ -150,6 +155,7 @@ struct ScrollBar {
 
 #[derive(Default)]
 pub(super) struct TimelineState {
+    keyboard_hover: Option<(usize, bool)>,
     hover_time: Option<f64>,
     overview_hover: Option<overview::Part>,
     markers: markers::Display,
@@ -194,6 +200,9 @@ impl TimelineState {
     }
 
     fn set_hover_time(&mut self, time: Option<f64>, skim: bool) {
+        if time.is_none() {
+            self.keyboard_hover = None;
+        }
         self.hover_time = time;
         self.skim = time.filter(|_| skim);
     }
@@ -427,6 +436,7 @@ impl Workspace {
         let changed = tiles.poll();
         let editing_marker = self.prompt.as_ref().and_then(|p| p.marker);
         let key = (!matches!(t.gesture, Some(Gesture::Edit(_)))).then(|| FrameKey {
+            keyboard_hover: t.keyboard_hover.map(|h| h.0),
             editing_marker,
             overview_hovered: t.overview_hover.is_some(),
             overview_pressed: matches!(t.gesture, Some(Gesture::Overview(_))),
@@ -489,7 +499,7 @@ impl Workspace {
             cr.save().ok()?;
             cr.rectangle(0., 0., width as f64, t.height());
             cr.clip();
-            scene.draw(&cr, tiles, false);
+            scene.draw(&cr, tiles, false, t.keyboard_hover.map(|h| h.0));
             cr.restore().ok()?;
             if let Some(bar) = t.scrollbar(&t.rows(&self.project, self.active)) {
                 crate::editor::fill(
@@ -654,6 +664,8 @@ impl Workspace {
                 |b| b.cursor(CursorStyle::ResizeRow),
             )
             .on_any_mouse_down(cx.listener(Self::track_down))
+            .when(self.timeline.keyboard_hover.is_some_and(|h|h.1) || matches!(self.timeline.gesture,Some(Gesture::Edit(d)) if d.tab==Track::Keyboard),
+                |b|b.cursor(CursorStyle::ResizeLeftRight))
             .when_some(self.timeline.overview_hover, |b, part| {
                 use overview::Part::*;
                 let drag = match self.timeline.gesture {
@@ -820,7 +832,11 @@ impl Workspace {
                 if lock {
                     toggle(&mut t.locks, row.tab);
                 } else if eye {
-                    t.toggle_track(row.tab);
+                    if row.tab == Track::Keyboard {
+                        self.toggle_keyboard_lane()
+                    } else {
+                        t.toggle_track(row.tab)
+                    }
                 } else if row.icon == "timeline-spark" && x < INSET && !t.view.collapsed {
                     t.view.folded_motion = !t.view.folded_motion;
                 } else {
@@ -851,6 +867,10 @@ impl Workspace {
         if y < RULER_HEIGHT && !right {
             at = t.scrub_time(&self.project, x);
         }
+        if row.is_some_and(|lane| lane.tab == Track::Keyboard) {
+            self.keyboard_press(at, scale, ev);
+            return;
+        }
         if right {
             if let Some(row) = row.filter(|_| x <= left + t.width()) {
                 let time = t.view.time(x, t.width(), self.project.duration());
@@ -867,7 +887,7 @@ impl Workspace {
         }
         if (self.timeline.tool == 1 || ev.modifiers.alt) && y >= RULER_HEIGHT {
             self.seek(at);
-            self.timeline_split();
+            self.split_primary();
             return;
         }
         if y < RULER_HEIGHT && (shift || ctrl) {
@@ -1038,8 +1058,21 @@ impl Workspace {
             }
             Some(Gesture::Edit(mut drag)) => {
                 drag.delta = t.drag_delta(&self.project, drag, x, self.position);
+                if drag.tab == Track::Keyboard {
+                    drag.delta = keyboard::bounded_delta(&self.project, drag);
+                }
                 t.gesture = Some(Gesture::Edit(drag));
                 let (start, end) = drag.range(self.project.duration());
+                if drag.tab == Track::Keyboard {
+                    t.magnet.validate(&[start, end]);
+                    if drag.delta.abs() * t.scale(&self.project) >= 3. {
+                        self.seek(if drag.action == Action::In {
+                            start
+                        } else {
+                            end
+                        });
+                    }
+                }
                 self.status = format!(
                     "{} – {}    {:.2} 秒 · Esc 取消",
                     clock(start),
@@ -1072,9 +1105,23 @@ impl Workspace {
                     || ev.modifiers.shift
                     || end > m.time && (at - m.time).min(end - at) * t.scale(&self.project) <= 4.5
             });
-            t.resizing = t
-                .resize_edge(&t.rows(&self.project, self.active), x, y)
-                .is_some();
+            let rows = t.rows(&self.project, self.active);
+            t.resizing = t.resize_edge(&rows, x, y).is_some();
+            let on_keys = t.tool == 0
+                && x >= t.view.left()
+                && y >= RULER_HEIGHT
+                && y < t.height()
+                && rows
+                    .first()
+                    .is_some_and(|r| r.tab == Track::Keyboard && r.contains(y + t.scroll.get()))
+                && !t.locked(Tab::Keyboard);
+            t.keyboard_hover = if on_keys {
+                let at = t.view.time(x, t.width(), self.project.duration());
+                let selected = self.selected.filter(|_| self.active == Tab::Keyboard);
+                keyboard::hover(&self.project, at, t.scale(&self.project), selected)
+            } else {
+                None
+            };
             let hover =
                 (x >= t.view.left() && x < t.view.left() + t.width() && y >= 0. && y < t.height())
                     .then(|| t.time(&self.project, x));
@@ -1135,6 +1182,9 @@ impl Workspace {
         };
         self.status.clear();
         if drag.delta.abs() * self.timeline.scale(&self.project) < 3. {
+            if drag.tab == Track::Keyboard {
+                self.select_keyboard(drag.index)
+            }
             return;
         }
         let mut changed = None;

@@ -6,7 +6,17 @@ impl Tab {
     pub(crate) fn changed(self, before: &Project, after: &Project) -> bool {
         match self {
             Self::Clip => {
-                before.segments != after.segments
+                // A keyboard edit is attached to a recording occurrence, but does not
+                // modify its media. A locked primary track still permits these edits.
+                before.segments.len() != after.segments.len()
+                    || before.segments.iter().zip(&after.segments).any(|(a, b)| {
+                        a.source != b.source
+                            || a.start != b.start
+                            || a.duration != b.duration
+                            || a.speed != b.speed
+                            || a.crop != b.crop
+                            || a.audio != b.audio
+                    })
                     || before.scene.crop != after.scene.crop
                     || before
                         .sources
@@ -22,6 +32,15 @@ impl Tab {
             Self::Sticker => before.stickers != after.stickers,
             Self::Video => before.video_clips != after.video_clips,
             Self::Style => false,
+            Self::Keyboard => {
+                before.show_keyboard != after.show_keyboard
+                    || before.keyboard_style != after.keyboard_style
+                    || before.interaction.typing_sounds != after.interaction.typing_sounds
+                    || before.interaction.sound_mix.typing != after.interaction.sound_mix.typing
+                    || before.interaction.sound_mix.typing_volume
+                        != after.interaction.sound_mix.typing_volume
+                    || before.keyboard_clips() != after.keyboard_clips()
+            }
         }
     }
 }

@@ -5,6 +5,8 @@ mod animation;
 mod audio;
 #[path = "CameraOverlay.rs"]
 mod camera;
+#[path = "../MediaEngine/KeyboardHintRasterizer.rs"]
+pub(crate) mod keyboard;
 #[path = "../MediaEngine/AudioLoudnessAnalyzer.rs"]
 pub(crate) mod loudness;
 #[path = "PreparedVideoCache.rs"]
@@ -639,6 +641,7 @@ impl<'a> Graph<'a> {
             );
             self.video_overlays(batch, &mut chain)?;
             self.stickers(batch, &mut chain)?;
+            keyboard::render(self, batch, &mut chain)?;
             if !self.project.cues.is_empty() {
                 subtitle::render(self, batch, &mut chain)?;
             }
@@ -1124,6 +1127,7 @@ mod tests {
         project.sources[0].camera = Some(camera);
         project.segments = vec![
             Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 0,
@@ -1132,6 +1136,7 @@ mod tests {
                 speed: 1.0,
             },
             Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 1,
@@ -1140,6 +1145,7 @@ mod tests {
                 speed: 1.0,
             },
             Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 0,
@@ -1487,6 +1493,7 @@ mod tests {
             if codec == "aac" {
                 p.segments = vec![
                     Segment {
+                        keyboard: Default::default(),
                         crop: None,
                         audio: Default::default(),
                         source: 0,
@@ -1643,6 +1650,7 @@ mod tests {
         let mut p = Project::new(root.into(), probe(&input).unwrap());
         p.segments = vec![
             Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 0,
@@ -1722,6 +1730,7 @@ mod tests {
         let mut p = Project::new(root.into(), probe(&input).unwrap());
         p.segments = vec![
             Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 0,
@@ -1809,6 +1818,7 @@ mod tests {
         let mut time = 0.0;
         for i in 0..100 {
             let s = Segment {
+                keyboard: Default::default(),
                 crop: None,
                 audio: Default::default(),
                 source: 0,

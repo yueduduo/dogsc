@@ -16,6 +16,7 @@ pub(super) enum Command {
     DeleteGroup,
     Mark,
     MarkerAction(marker_edit::Command),
+    Keyboard(usize, keyboard::KeyAction),
     Ripple(bool),
     Overlay,
     Detach,
@@ -52,6 +53,7 @@ fn delete_item(p: &mut Project, lane: Track, i: usize) -> EditResult<()> {
         Track::Sound => remove!(p.audio_clips),
         Track::Video => remove!(p.video_clips),
         Track::Subtitle => remove!(p.cues),
+        Track::Keyboard => return p.edit_keyboard(i, false, false, true),
         _ => return Err("请先选择一个片段。".into()),
     }
     Ok(())
@@ -59,6 +61,18 @@ fn delete_item(p: &mut Project, lane: Track, i: usize) -> EditResult<()> {
 
 impl Workspace {
     pub(in crate::workspace) fn timeline_split(&mut self) {
+        if self.active == Tab::Keyboard {
+            if let Some(i) = self.selected {
+                self.keyboard_action(i, keyboard::KeyAction::Split);
+            } else {
+                self.status = "请先选择按键提示".into();
+            }
+            return;
+        }
+        self.split_primary();
+    }
+
+    pub(super) fn split_primary(&mut self) {
         let at = self.position;
         if self.edit(|p| p.split(at)) {
             self.tab(Tab::Clip, None);
@@ -212,9 +226,14 @@ impl Workspace {
             Tool(tool) => self.timeline.tool = tool,
             Undo => self.undo(),
             Redo => self.redo(),
+            Split if target.is_some() => self.split_primary(),
             Split => self.timeline_split(),
             Mark => self.timeline_mark(),
             MarkerAction(op) => self.marker_command(op),
+            Keyboard(i, op) => self.keyboard_action(i, op),
+            Copy | Cut | Duplicate | Attributes if active == Track::Keyboard => {
+                self.status = "按键随主片段复制。可在按键轨上分割、修剪或移除。".into();
+            }
             Copy | Cut | Duplicate => {
                 if target.is_none()
                     && self
@@ -308,6 +327,18 @@ impl Workspace {
                     self.seek(start.min(self.project.duration()));
                 }
             }
+            Ripple(before) if active == Track::Keyboard => {
+                if let Some(i) = selected {
+                    self.keyboard_action(
+                        i,
+                        if before {
+                            keyboard::KeyAction::TrimStart
+                        } else {
+                            keyboard::KeyAction::TrimEnd
+                        },
+                    );
+                }
+            }
             Ripple(before) => {
                 let (current, source) = self.project.locate(at);
                 let clip = &self.project.segments[index];
@@ -353,9 +384,13 @@ impl Workspace {
                 }
             }
             Menu(menu) => {
+                if let super::Menu::Keyboard(i) = menu {
+                    self.select_keyboard(i)
+                }
                 self.timeline.gesture_revision.clone_from(&self.revision);
                 self.timeline.menu = Some((menu, position));
             }
+            Toggle(Track::Keyboard) => self.toggle_keyboard_lane(),
             Toggle(lane) => self.timeline.toggle_track(lane),
             Show => self.timeline.reset_tracks(),
             Waves(only) => self.timeline.waves_only = only,

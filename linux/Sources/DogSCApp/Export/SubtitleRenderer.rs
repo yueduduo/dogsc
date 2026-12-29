@@ -30,16 +30,40 @@ pub fn paint(
     cr: &Context,
     style: &SubtitleStyle,
     text: &str,
-    (x, y, w, h): Rect,
+    canvas: Rect,
     elapsed: f64,
     duration: f64,
 ) {
+    layout(cr, style, text, canvas, elapsed, duration, true);
+}
+
+// Measure the resting caption with exactly the same glyphs, size reductions
+// and secondary lines as the renderer. An animated entrance must not make
+// the nearby keyboard badge jump back and forth.
+pub(super) fn bounds(
+    cr: &Context,
+    style: &SubtitleStyle,
+    text: &str,
+    canvas: Rect,
+) -> Option<Rect> {
+    layout(cr, style, text, canvas, 1., 2., false)
+}
+
+fn layout(
+    cr: &Context,
+    style: &SubtitleStyle,
+    text: &str,
+    (x, y, w, h): Rect,
+    elapsed: f64,
+    duration: f64,
+    draw: bool,
+) -> Option<Rect> {
     if text.is_empty() || w <= 0. || h <= 0. || elapsed < 0. || elapsed >= duration {
-        return;
+        return None;
     }
     let (opacity, scale, rise) = appearance(style, elapsed, duration);
     if opacity <= 0. {
-        return;
+        return None;
     }
     let size = (h * style.font_scale).max(8.);
     let pad = size * 0.45;
@@ -87,6 +111,15 @@ pub fn paint(
     }
     let width = (widest + 2. * pad).ceil();
     let height = height.ceil();
+    let rest = (
+        x + 0.5 * (w - width),
+        y + h * (1. - style.bottom_margin) - height,
+        width,
+        height,
+    );
+    if !draw {
+        return Some(rest);
+    }
     let _ = cr.save();
     cr.rectangle(x, y, w, h);
     cr.clip();
@@ -117,12 +150,13 @@ pub fn paint(
         let _ = cr.paint_with_alpha(opacity);
     }
     let _ = cr.restore();
+    Some(rest)
 }
 
 // Each changed frame is written only once. The overlay holds it until the
 // next PTS, including a transparent frame at the end of each subtitle.
 // Balance the tree to avoid deep parser recursion in long recordings.
-fn lookup(events: &[(usize, u64)]) -> String {
+pub(super) fn lookup(events: &[(usize, u64)]) -> String {
     if events.len() == 1 {
         return events[0].1.to_string();
     }

@@ -70,6 +70,7 @@ enum Tab {
     Mask,
     Sticker,
     Video,
+    Keyboard,
 }
 
 #[derive(Clone, Copy)]
@@ -259,12 +260,14 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
         move |window, cx| {
             window.set_window_title(&format!("{} · DogSC", p.title));
             cx.new(|cx| {
+                cx.defer_in(window, |_, _, _| placement::set_icon(None));
                 let focus = cx.focus_handle();
                 focus.focus(window);
                 let mut status = String::new();
                 let endpoint = Endpoint::bind(&p.root)
                     .map_err(|e| status = format!("实时 MCP 不可用 · {e}"))
                     .ok();
+                let timeline = timeline::TimelineState::for_project(&p);
                 let mut view = Workspace {
                     layout,
                     project: p,
@@ -281,7 +284,7 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
                     experience: None,
                     status,
                     shown: None,
-                    timeline: Default::default(),
+                    timeline,
                     inspector: Default::default(),
                     export: Default::default(),
                     assistant: Default::default(),
@@ -366,6 +369,9 @@ impl Workspace {
     fn tab(&mut self, tab: Tab, selected: Option<usize>) {
         self.mode.wide = None;
         self.timeline.clear_selection();
+        if tab == Tab::Keyboard && !self.keyboard_lane_visible() {
+            self.toggle_keyboard_lane();
+        }
         self.active = tab;
         self.selected = selected;
         self.settings = false;
@@ -628,6 +634,22 @@ impl Workspace {
             return;
         }
         let ctrl = mods.control || mods.platform;
+        if ctrl && !ev.is_held {
+            use crate::keyboard::Activity::*;
+            let action = match key {
+                "s" => Some(Save),
+                "z" if !mods.shift => Some(Undo),
+                "z" | "y" => Some(Redo),
+                "c" => Some(Copy),
+                "v" if !mods.shift => Some(Paste),
+                "x" => Some(Cut),
+                "a" => Some(SelectAll),
+                _ => None,
+            };
+            if let Some(action) = action {
+                recorder::editor_activity(action, window, cx);
+            }
+        }
         match key {
             "escape" if self.settings => self.settings = false,
             "k" if ctrl => self.open_assistant(),

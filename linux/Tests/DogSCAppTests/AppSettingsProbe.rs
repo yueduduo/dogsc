@@ -115,6 +115,20 @@ pub(super) fn run(bin: &std::ffi::OsStr, scale: i16) {
             frame.read_pixel_bytes().as_ref() != original.as_ref(),
             "failed to open {name}"
         );
+        if name == "recording" {
+            view.chord(&[0xff57]); // End
+            for y in [94, 354, 408] {
+                view.mouse(451, y, true);
+            }
+            let detail = shot("filters");
+            let prefs: serde_json::Value =
+                serde_json::from_slice(&fs::read(config.join("dogsc/recorder.json")).unwrap())
+                    .unwrap();
+            for key in ["recordsKeyboardHints", "hidesDesktopFiles", "hidesDock"] {
+                assert_eq!(prefs[key], true, "{key} failed to persist");
+            }
+            assert!(detail.read_pixel_bytes().as_ref() != frame.read_pixel_bytes().as_ref());
+        }
         if name == "editor" {
             view.chord(&[0xff57]); // End
             let end = shot("cache");

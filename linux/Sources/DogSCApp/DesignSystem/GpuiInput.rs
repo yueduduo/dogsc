@@ -147,10 +147,13 @@ macro_rules! implement_text_input {
                 &mut self,
                 r: Option<Range<usize>>,
                 text: &str,
-                _: &mut Window,
+                window: &mut Window,
                 cx: &mut Context<Self>,
             ) {
                 self.field.insert(r, text);
+                if !text.is_empty() {
+                    recorder::editor_activity(crate::keyboard::Activity::Typing, window, cx);
+                }
                 cx.notify()
             }
             fn replace_and_mark_text_in_range(
@@ -256,7 +259,12 @@ impl Workspace {
             }
         }
     }
-    pub(super) fn input_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn input_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let key = &ev.keystroke;
         let f = &mut self.field;
         match key.key.as_str() {
@@ -271,6 +279,19 @@ impl Workspace {
             "enter" if self.prompt.is_some() => self.finish_prompt(true),
             "enter" => self.send_message(cx),
             _ if !f.edit_key(key, cx) => return,
+            _ if (key.modifiers.control || key.modifiers.platform) && !ev.is_held => {
+                use crate::keyboard::Activity::*;
+                let action = match key.key.as_str() {
+                    "a" => Some(SelectAll),
+                    "c" => Some(Copy),
+                    "x" => Some(Cut),
+                    "v" => Some(Paste),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    recorder::editor_activity(action, window, cx);
+                }
+            }
             _ => {}
         }
         cx.stop_propagation();

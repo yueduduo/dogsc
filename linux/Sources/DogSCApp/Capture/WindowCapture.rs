@@ -130,7 +130,7 @@ impl Window {
         Ok(true)
     }
 
-    fn frame(&self, output: &mut impl Write) -> Fallible<()> {
+    fn frame(&self, output: &mut dyn Write) -> Fallible<()> {
         let (width, height) = self.size;
         let border = i16::try_from(self.border)?;
         let pixels = self.conn.get_image(
@@ -174,22 +174,42 @@ impl Window {
         Ok(())
     }
 
-    pub(super) fn stream(mut self, mut output: impl Write + Send + 'static, fps: u32) -> Worker {
+    pub(super) fn stream(mut self, output: impl Write + Send + 'static, fps: u32) -> Worker {
+        Worker::spawn(output, fps, move |out| {
+            if !self.events()? {
+                return Ok(false);
+            }
+            self.frame(out)?;
+            Ok(true)
+        })
+    }
+}
+
+impl Worker {
+    pub(super) fn spawn(
+        mut output: impl Write + Send + 'static,
+        fps: u32,
+        mut frame: impl FnMut(&mut dyn Write) -> Fallible<bool> + Send + 'static,
+    ) -> Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = thread::spawn(move || -> Fallible<()> {
             let period = Duration::from_secs_f64(1. / f64::from(fps));
             let mut next = Instant::now();
-            while !stopping.load(Ordering::Relaxed) && self.events()? {
-                if let Err(error) = self.frame(&mut output) {
-                    // A successful FFmpeg quit may close the reader mid-frame.
-                    if error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == ErrorKind::BrokenPipe)
-                    {
-                        break;
+            while !stopping.load(Ordering::Relaxed) {
+                match frame(&mut output) {
+                    Ok(true) => (),
+                    Ok(false) => break,
+                    Err(error) => {
+                        // A successful FFmpeg quit may close the reader mid-frame.
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == ErrorKind::BrokenPipe)
+                        {
+                            break;
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
                 }
                 next += period;
                 let now = Instant::now();
@@ -218,7 +238,7 @@ impl Worker {
         self.stop.store(true, Ordering::Relaxed)
     }
     pub(super) fn join(self) -> Fallible<()> {
-        self.thread.join().map_err(|_| "窗口录制线程意外退出。")?
+        self.thread.join().map_err(|_| "画面录制线程意外退出。")?
     }
 }
 

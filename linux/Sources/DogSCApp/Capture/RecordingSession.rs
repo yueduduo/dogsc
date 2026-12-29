@@ -8,7 +8,11 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+#[path = "RecordingKeyboardHints.rs"]
+mod hints;
+
 struct Take {
+    keyboard: hints::Journal,
     root: PathBuf,
     recorder: Recorder,
     markers: Vec<f64>,
@@ -24,6 +28,7 @@ impl Take {
             recorder,
             markers: vec![],
             marker_names: vec![],
+            keyboard: Default::default(),
         })
     }
 }
@@ -36,6 +41,7 @@ pub struct Session {
     saved: Option<Project>,
     desktop_style: bool,
     show_pointer: bool,
+    keyboard_hints: bool,
     preview: bool,
 }
 
@@ -100,6 +106,7 @@ impl Session {
             saved: None,
             desktop_style: false,
             show_pointer: true,
+            keyboard_hints: false,
             preview,
         })
     }
@@ -192,6 +199,7 @@ impl Session {
         } else {
             if self.desktop_style {
                 crate::scene::apply_mac_defaults(&mut part);
+                part.show_keyboard = self.keyboard_hints && !self.config.camera_only;
                 if !self.show_pointer && part.cursor.asset_id != "system.hidden" {
                     part.cursor.hidden_style = Some(std::mem::replace(
                         &mut part.cursor.asset_id,

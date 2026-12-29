@@ -35,6 +35,7 @@ impl Project {
         }
         let next = self.segments.remove(index + 1);
         self.segments[index].duration += next.duration;
+        self.segments[index].keyboard.merge(next.keyboard);
         Ok(())
     }
 
@@ -84,6 +85,7 @@ impl Project {
         let mut order: Vec<_> = changed.segments.iter().cloned().enumerate().collect();
         let end = changed.duration();
         let added = Segment {
+            keyboard: Default::default(),
             crop: still.crop,
             audio: Default::default(),
             source: changed.sources.len(),

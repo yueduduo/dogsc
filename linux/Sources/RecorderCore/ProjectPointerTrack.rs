@@ -123,6 +123,20 @@ pub struct Sample {
 }
 
 pub fn read(path: &Path) -> Result<Arc<[Sample]>> {
+    Ok(read_tracks(path)?.pointer)
+}
+
+pub(crate) struct Tracks {
+    pub pointer: Arc<[Sample]>,
+    pub keyboard: Arc<[crate::keyboard::Event]>,
+}
+pub(crate) fn read_tracks(path: &Path) -> Result<Tracks> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ActivityField {
+        Known(crate::keyboard::Activity),
+        Other(serde::de::IgnoredAny),
+    }
     #[derive(Deserialize)]
     struct Location {
         x: f64,
@@ -131,13 +145,16 @@ pub fn read(path: &Path) -> Result<Arc<[Sample]>> {
     #[derive(Deserialize)]
     struct Record {
         time: f64,
-        location: Location,
-        kind: String,
+        location: Option<Location>,
+        #[serde(rename = "keyboardActivity")]
+        activity: Option<ActivityField>,
+        kind: Option<String>,
         #[serde(rename = "cursorAssetID")]
         asset: Option<String>,
     }
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut samples = vec![];
+    let mut keyboard = Vec::new();
     let mut tracked = false;
     for line in BufReader::new(file).lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -145,15 +162,29 @@ pub fn read(path: &Path) -> Result<Arc<[Sample]>> {
             continue;
         }
         let data: Record = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        let Location { x, y } = data.location;
-        if !matches!(data.kind.as_str(), "leftClick" | "rightClick" | "move")
+        if let Some(field) = data.activity {
+            // The Mac pointer stream also contains anonymous activity records.
+            // Never let them move the cursor or generate pointer clicks.
+            if let ActivityField::Known(activity) = field {
+                if data.time >= 0. && data.time.is_finite() {
+                    keyboard.push(crate::keyboard::Event {
+                        time: data.time,
+                        activity,
+                    });
+                }
+            }
+            continue;
+        }
+        let Location { x, y } = data.location.ok_or("鼠标事件缺少坐标")?;
+        let kind = data.kind.as_deref().ok_or("鼠标事件缺少类型")?;
+        if !matches!(kind, "leftClick" | "rightClick" | "move")
             || data.time < 0.
             || !(0.0..=1.).contains(&x)
             || !(0.0..=1.).contains(&y)
         {
             continue;
         }
-        let click = data.kind != "move";
+        let click = kind != "move";
         tracked |= !click;
         samples.push(Sample {
             time: data.time,
@@ -179,7 +210,11 @@ pub fn read(path: &Path) -> Result<Arc<[Sample]>> {
             previous = s.shape;
         }
     }
-    Ok(samples.into())
+    keyboard.sort_by(|a, b| a.time.total_cmp(&b.time));
+    Ok(Tracks {
+        pointer: samples.into(),
+        keyboard: keyboard.into(),
+    })
 }
 
 pub fn enabled(source: &Source, style: &CursorStyle) -> bool {

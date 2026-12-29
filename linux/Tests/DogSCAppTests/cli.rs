@@ -88,6 +88,8 @@ fn invalid_options_and_missing_inputs_exit_with_errors() -> TestResult {
         &["--region", "0,0,1,20"],
         &["--region", "a,b,c,d"],
         &["--camera-only"],
+        &["--hide-dock", "--window", "1"],
+        &["--hide-desktop", "--camera-only", "--camera", "/dev/video0"],
         &["--mirror"],
         &["--seconds", "NaN"],
         &["--seconds", "0"],

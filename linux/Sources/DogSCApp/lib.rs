@@ -13,6 +13,8 @@ pub mod hotkeys;
 pub mod icons;
 #[path = "MediaEngine/InteractionSound.rs"]
 pub mod interaction;
+#[path = "../RecorderCore/KeyboardHints.rs"]
+pub mod keyboard;
 #[path = "App/AppLocalization.rs"]
 pub mod localization;
 #[path = "Persistence/ProjectStore.rs"]

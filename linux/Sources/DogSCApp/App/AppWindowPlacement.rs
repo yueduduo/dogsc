@@ -1,9 +1,125 @@
-//! Shared X11 placement and shape handling for GPUI utility windows.
+//! Shared X11 placement, icon and shape handling for GPUI windows.
 use super::*;
+use std::{collections::HashSet, sync::OnceLock};
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt},
+    protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt, PropMode},
+    wrapper::ConnectionExt as _,
 };
+
+/// EWMH _NET_WM_ICON payload (ARGB32 per size) decoded once from the bundled
+/// master icon so taskbars and Alt-Tab show it even without a .desktop launch.
+fn wm_icon_data() -> Option<&'static [u32]> {
+    static ICON: OnceLock<Option<Vec<u32>>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        use gdk_pixbuf::{InterpType, Pixbuf};
+        let src = Pixbuf::from_read(std::io::Cursor::new(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../Resources/AppIconMaster.png"
+        ))))
+        .ok()?;
+        let mut data = Vec::new();
+        for dim in [16i32, 24, 32, 48, 64, 128] {
+            let scaled = src.scale_simple(dim, dim, InterpType::Bilinear)?;
+            let w = scaled.width() as usize;
+            let h = scaled.height() as usize;
+            let stride = scaled.rowstride() as usize;
+            let channels = scaled.n_channels() as usize;
+            let pixels = scaled.read_pixel_bytes();
+            let bytes = pixels.as_ref();
+            data.push(w as u32);
+            data.push(h as u32);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = y * stride + x * channels;
+                    let r = u32::from(bytes[i]);
+                    let g = u32::from(bytes[i + 1]);
+                    let b = u32::from(bytes[i + 2]);
+                    let a = if channels >= 4 {
+                        u32::from(bytes[i + 3])
+                    } else {
+                        255
+                    };
+                    data.push((a << 24) | (r << 16) | (g << 8) | b);
+                }
+            }
+        }
+        Some(data)
+    })
+    .as_deref()
+}
+
+/// Set _NET_WM_ICON on this process's top-level X11 windows (optionally
+/// restricted to those matching `title`). Skips windows already stamped.
+pub(super) fn set_icon(title: Option<&str>) {
+    let Some(data) = wm_icon_data() else { return };
+    let Ok((conn, screen)) = x11rb::connect(None) else {
+        return;
+    };
+    let root = conn.setup().roots[screen].root;
+    let atom = |name: &[u8]| {
+        conn.intern_atom(false, name)
+            .ok()?
+            .reply()
+            .ok()
+            .map(|v| v.atom)
+    };
+    let (Some(proc_atom), Some(icon_atom), Some(clients_atom)) = (
+        atom(b"_NET_WM_PID"),
+        atom(b"_NET_WM_ICON"),
+        atom(b"_NET_CLIENT_LIST"),
+    ) else {
+        return;
+    };
+    let clients = conn
+        .get_property(false, root, clients_atom, AtomEnum::WINDOW, 0, 65535)
+        .ok()
+        .and_then(|r| r.reply().ok())
+        .map(|r| r.value32().into_iter().flatten().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let children = conn
+        .query_tree(root)
+        .ok()
+        .and_then(|r| r.reply().ok())
+        .map(|r| r.children)
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    for id in clients.into_iter().chain(children) {
+        if !seen.insert(id) {
+            continue;
+        }
+        let own = conn
+            .get_property(false, id, proc_atom, AtomEnum::CARDINAL, 0, 1)
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .and_then(|r| r.value32()?.next());
+        if own != Some(std::process::id()) {
+            continue;
+        }
+        if let Some(expected) = title {
+            let matches = conn
+                .get_property(false, id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .is_some_and(|r| r.value == expected.as_bytes());
+            if !matches {
+                continue;
+            }
+        }
+        let has_icon = conn
+            .get_property(false, id, icon_atom, AtomEnum::CARDINAL, 0, 2)
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .is_some_and(|r| r.value_len >= 2);
+        if has_icon {
+            continue;
+        }
+        let _ = conn
+            .change_property32(PropMode::REPLACE, id, icon_atom, AtomEnum::CARDINAL, data)
+            .map(|c| c.check());
+    }
+    let _ = conn.flush();
+}
 
 // gpui 0.2.2's X11Window::window_handle is unimplemented. Resolve the
 // named utility windows by their own PID and exact title, even if iconified.
@@ -150,4 +266,26 @@ pub(super) fn composited() -> bool {
         Some(conn.get_selection_owner(atom).ok()?.reply().ok()?.owner)
     };
     owner().is_some_and(|id| id != x11rb::NONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wm_icon_encodes_expected_sizes() {
+        let data = wm_icon_data().expect("bundled icon must decode");
+        let mut offset = 0usize;
+        let mut sizes = Vec::new();
+        while offset + 2 <= data.len() {
+            let w = data[offset] as usize;
+            let h = data[offset + 1] as usize;
+            assert_eq!(w, h);
+            sizes.push(w);
+            offset += 2 + w * h;
+        }
+        assert_eq!(offset, data.len());
+        assert_eq!(sizes, vec![16, 24, 32, 48, 64, 128]);
+        assert!(data.iter().any(|&px| (px >> 24) > 0));
+    }
 }

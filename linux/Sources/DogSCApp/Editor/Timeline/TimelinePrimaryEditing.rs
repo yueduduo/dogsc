@@ -32,6 +32,7 @@ pub(crate) fn junction(p: &Project, boundary: usize) -> Option<Junction> {
     }
     (end - start > EPS).then_some({
         Junction::Restore(Segment {
+            keyboard: anchor.keyboard.clone(),
             crop: anchor.crop,
             source: anchor.source,
             start,

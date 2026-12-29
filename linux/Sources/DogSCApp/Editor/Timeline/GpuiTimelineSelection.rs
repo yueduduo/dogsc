@@ -10,7 +10,7 @@ impl Workspace {
         let lane = track(self.active);
         let id = match lane {
             Track::Clip => Some(self.index()),
-            Track::Style => None,
+            Track::Style | Track::Keyboard => None,
             _ => self.selected,
         };
         id.filter(|_| !self.timeline.locks.contains(&lane))

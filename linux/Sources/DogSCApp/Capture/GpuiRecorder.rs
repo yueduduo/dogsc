@@ -157,6 +157,42 @@ fn recorder_window(cx: &App) -> Option<WindowHandle<Recorder>> {
         .find_map(|w| w.downcast::<Recorder>())
 }
 
+/// Only a focused editor from this process can annotate its own live take.
+pub(super) fn editor_activity(action: crate::keyboard::Activity, window: &Window, cx: &mut App) {
+    if !window.is_window_active() || window.window_handle().downcast::<Workspace>().is_none() {
+        return;
+    }
+    let Some(handle) = recorder_window(cx) else {
+        return;
+    };
+    let b = window.bounds();
+    let scale = window.scale_factor();
+    let bounds = (
+        (f32::from(b.origin.x) * scale).round() as i32,
+        (f32::from(b.origin.y) * scale).round() as i32,
+        (f32::from(b.size.width) * scale).round() as u32,
+        (f32::from(b.size.height) * scale).round() as u32,
+    );
+    let _ = handle.update(cx, |recorder, _, _| {
+        if let Some(session) = &mut recorder.session {
+            session.editor_activity(action, bounds, |target| {
+                use x11rb::protocol::xproto::ConnectionExt as _;
+                let focused = || {
+                    x11rb::connect(None)
+                        .ok()?
+                        .0
+                        .get_input_focus()
+                        .ok()?
+                        .reply()
+                        .ok()
+                        .map(|reply| reply.focus)
+                };
+                focused() == Some(target)
+            });
+        }
+    });
+}
+
 pub(super) fn sync_preferences(cx: &mut App) {
     let Some(handle) = recorder_window(cx) else {
         return;
@@ -253,7 +289,7 @@ pub(super) fn open_recorder(cx: &mut App) -> Result<()> {
             kind: WindowKind::Normal,
             window_decorations: Some(WindowDecorations::Client),
             window_background: WindowBackgroundAppearance::Transparent,
-            app_id: Some("DogSC".into()),
+            app_id: Some("dogsc".into()),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Recorder::new(bounds.origin, window, cx)),
@@ -655,7 +691,15 @@ impl Recorder {
         }
         self.countdown(cfg, w, cx);
     }
-    fn countdown(&mut self, cfg: Capture, w: &mut Window, cx: &mut Context<Self>) {
+    fn countdown(&mut self, mut cfg: Capture, w: &mut Window, cx: &mut Context<Self>) {
+        if cfg.window.is_none() && !cfg.camera_only {
+            let filter_desktop = self.prefs.hide_desktop || self.prefs.hide_dock;
+            cfg.surface_filter = capture::CaptureSurfaceFilter {
+                hide_desktop: self.prefs.hide_desktop,
+                hide_dock: self.prefs.hide_dock,
+                recorder: filter_desktop.then(|| selection::xid(w)).flatten(),
+            };
+        }
         // Settings may change from the editor while this take is in progress.
         // Keep its location, minimization, appearance and completion action.
         self.take_preferences = Some(self.prefs.clone());
@@ -795,7 +839,9 @@ impl Recorder {
                 )
                 .map(|(_, s)| {
                     Transfer::Started(Box::new(
-                        s.with_desktop_style().show_pointer(prefs.show_pointer),
+                        s.with_desktop_style()
+                            .show_pointer(prefs.show_pointer)
+                            .with_keyboard(prefs.keyboard_hints),
                     ))
                 });
                 self.transition(result, w, cx);

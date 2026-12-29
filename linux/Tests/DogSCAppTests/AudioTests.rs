@@ -89,6 +89,81 @@ fn fades_overlap_speed_and_transport() {
     assert!(mixer.players.is_empty());
 }
 
+#[test]
+fn typing_audition_and_mix_follow_monitor_and_project_edits() {
+    use crate::keyboard::{Activity, Event};
+    gst::init().unwrap();
+    let mut p = Rc::new(Project::new(
+        Default::default(),
+        Source {
+            duration: 3.,
+            keyboard: vec![Event {
+                time: 1.,
+                activity: Activity::Typing,
+            }]
+            .into(),
+            ..Default::default()
+        },
+    ));
+    let mut mixer = Mixer::default();
+    // Tests use AudioPlayer's GStreamer fakesink. No audio device is opened.
+    mixer.listen_typing("walnut", 0.).unwrap();
+    assert!(mixer.audition.is_none());
+    mixer.listen_typing("felt", 0.45).unwrap();
+    let path = mixer.audition.as_ref().unwrap()._file.path().to_path_buf();
+    mixer.sync(&p, 0., false, 1., 0.5).unwrap();
+    let sample = mixer.audition.as_ref().unwrap();
+    assert!((sample.player.player.property::<f64>("volume") - 0.225).abs() < 1e-5);
+    assert!(!p.interaction.typing_sounds);
+    assert!(p.audio_clips.is_empty());
+    mixer.sync(&p, 0., false, 1., 0.).unwrap();
+    assert!(mixer.audition.is_none() && !path.exists());
+
+    let project = Rc::make_mut(&mut p);
+    project.interaction.typing_sounds = true;
+    project.segments[0].speed = 2.;
+    mixer.listen_typing("typewriter", 0.45).unwrap();
+    mixer.sync(&p, 0., true, 1., 1.).unwrap();
+    assert!(mixer.audition.is_none());
+    let file = &mixer.effects.as_ref().unwrap().0;
+    let at = file.path().to_path_buf();
+    let expected = crate::interaction::layer(&p).unwrap().unwrap();
+    assert_eq!(
+        std::fs::read(&at).unwrap(),
+        std::fs::read(expected.path()).unwrap()
+    );
+    assert_eq!(mixer.players.len(), 1);
+    Rc::make_mut(&mut p)
+        .edit_keyboard(0, false, true, false)
+        .unwrap();
+    mixer.sync(&p, 0.1, true, 1., 1.).unwrap();
+    assert!(mixer.players.is_empty() && mixer.effects.is_none());
+    assert!(!at.exists());
+}
+
+#[test]
+fn typing_preview_fade_is_bounded_and_never_stops_its_successor() {
+    gst::init().unwrap();
+    let mut mixer = Mixer::default();
+    mixer.listen_typing("felt", 0.6).unwrap();
+    let sample = mixer.audition.as_ref().unwrap();
+    let outgoing = sample.player.player.clone();
+    let path = sample._file.path().to_path_buf();
+    assert!(mixer.audition_progress().is_some());
+    mixer.fade_audition();
+    assert!(mixer.audition_progress().is_none());
+    mixer.listen_typing("walnut", 0.35).unwrap();
+    let start = Instant::now();
+    while path.exists() && start.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!path.exists());
+    assert_eq!(outgoing.property::<f64>("volume"), 0.);
+    assert!(mixer.audition_progress().is_some());
+    mixer.stop_audition();
+    assert!(mixer.audition_progress().is_none());
+}
+
 struct Pulse(Child);
 impl Drop for Pulse {
     fn drop(&mut self) {

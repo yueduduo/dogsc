@@ -26,6 +26,14 @@ install -d -m 0755 "$stage/DEBIAN" dist
 install -Dm755 -t "$stage/usr/bin" "$release/dogsc" "$release/dogsc-mcp"
 install -Dm644 ../LICENSE "$stage/usr/share/doc/dogsc/copyright"
 install -Dm644 Resources/AppIconMaster.png "$stage/usr/share/pixmaps/dogsc.png"
+for size in 16 22 24 32 48 64 128 256 512; do
+    icon_dir="$stage/usr/share/icons/hicolor/${size}x${size}/apps"
+    install -d -m 0755 "$icon_dir"
+    ffmpeg -hide_banner -loglevel error -y -i Resources/AppIconMaster.png \
+        -vf "scale=${size}:${size}:flags=lanczos" -frames:v 1 -pix_fmt rgba \
+        "$icon_dir/dogsc.png"
+    chmod 0644 "$icon_dir/dogsc.png"
+done
 # Keep the original fonts and their separate licensing notice private to DogSC.
 (
     cd Resources/Fonts
@@ -45,6 +53,7 @@ Comment=Record your screen and edit the timeline
 Comment[zh_CN]=录制屏幕并剪辑视频
 Exec=dogsc gui
 Icon=dogsc
+StartupWMClass=dogsc
 Terminal=false
 Categories=AudioVideo;Video;Recorder;
 Keywords=screen;capture;record;editor;
@@ -53,6 +62,19 @@ DESKTOP
 if command -v desktop-file-validate >/dev/null; then
     desktop-file-validate "$desktop"
 fi
+for script in postinst postrm; do
+    cat > "$stage/DEBIAN/$script" <<'HOOK'
+#!/bin/sh
+set -e
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || true
+fi
+HOOK
+    chmod 0755 "$stage/DEBIAN/$script"
+done
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: dogsc
 Version: $version

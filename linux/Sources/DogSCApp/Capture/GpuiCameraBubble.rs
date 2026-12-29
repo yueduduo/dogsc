@@ -103,7 +103,7 @@ impl Recorder {
                     kind: WindowKind::Floating,
                     window_decorations: Some(WindowDecorations::Client),
                     window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("DogSC".into()),
+                    app_id: Some("dogsc".into()),
                     ..Default::default()
                 },
                 move |w, cx| {

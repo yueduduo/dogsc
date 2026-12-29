@@ -156,6 +156,7 @@ impl Editor {
                 let seg = &self.project.segments[index];
                 let src = &self.project.sources[seg.source];
                 let segment = crate::project::Segment {
+                    keyboard: Default::default(),
                     crop: seg.crop,
                     source: seg.source,
                     start: 0.,

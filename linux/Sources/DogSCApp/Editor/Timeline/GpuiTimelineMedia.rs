@@ -95,6 +95,10 @@ impl ClipPreview {
 }
 
 impl Workspace {
+    pub(in crate::workspace) fn recording_voice(&self) -> bool {
+        self.timeline.voice.is_some()
+    }
+
     pub(super) fn timeline_voice(&mut self) {
         if let Some((start, mut input)) = self.timeline.voice.take() {
             if self.playing {
@@ -115,6 +119,7 @@ impl Workspace {
             self.status = "未检测到麦克风。".into();
             return;
         };
+        self.stop_audio_preview();
         match Recording::new(&mic) {
             Err(e) => self.status = e,
             Ok(input) => {

@@ -167,6 +167,7 @@ impl Workspace {
         let mut index = 0;
         if self.edit(|p| {
             let segment = Segment {
+                keyboard: Default::default(),
                 source: p.sources.len(),
                 start: 0.,
                 duration: source.duration,

@@ -74,6 +74,12 @@ enum Action {
         no_cursor: bool,
         #[arg(long)]
         no_clicks: bool,
+        /// Hide desktop files in a screen or area recording.
+        #[arg(long, conflicts_with_all=["window","camera_only"])]
+        hide_desktop: bool,
+        /// Hide docks and panels in a screen or area recording.
+        #[arg(long, conflicts_with_all=["window","camera_only"])]
+        hide_dock: bool,
         #[arg(long, num_args=0..=1,default_missing_value="default")]
         mic: Option<String>,
         #[arg(long, num_args=0..=1,default_missing_value="default")]
@@ -293,6 +299,8 @@ fn run() -> Result<()> {
             seconds,
             no_cursor,
             no_clicks,
+            hide_desktop,
+            hide_dock,
             mic,
             system,
             camera,
@@ -351,6 +359,11 @@ fn run() -> Result<()> {
                 },
                 cursor: !no_cursor,
                 clicks: !no_clicks,
+                surface_filter: capture::CaptureSurfaceFilter {
+                    hide_desktop,
+                    hide_dock,
+                    recorder: None,
+                },
                 mic,
                 system,
                 camera,

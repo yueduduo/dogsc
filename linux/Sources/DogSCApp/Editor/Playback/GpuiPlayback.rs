@@ -13,10 +13,18 @@ use crate::{
 use gdk_pixbuf::Pixbuf;
 use std::{collections::HashMap, rc::Rc};
 
+#[path = "../Library/InteractionSoundAudition.rs"]
+mod audition;
+#[path = "../Canvas/EditorCanvasKeyboardHint.rs"]
+mod keyboard_hint;
+
 #[derive(Default)]
 pub(super) struct Player {
+    hint: Option<keyboard_hint::Target>,
+    hint_language: Option<String>,
     playback: Preview,
     audio: Mixer,
+    sample: Option<audition::Request>,
     layers: Layers,
     cache: HashMap<PathBuf, Option<Pixbuf>>,
     project: Option<(String, Rc<Project>)>,
@@ -26,6 +34,11 @@ pub(super) struct Player {
     volume: f32,
 }
 impl Workspace {
+    pub(super) fn stop_audio_preview(&mut self) {
+        self.player.sample = None;
+        self.player.audio.stop_audition();
+    }
+
     pub(super) fn seek(&mut self, at: f64) {
         self.timeline.skim = None;
         self.player.skim = None;
@@ -45,6 +58,7 @@ impl Workspace {
         self.player.rendered = None;
     }
     pub(super) fn toggle_play(&mut self) {
+        self.stop_audio_preview();
         self.playing = !self.playing;
         let mut at = self.position;
         if self.playing {
@@ -60,6 +74,7 @@ impl Workspace {
         self.seek(at);
     }
     pub(super) fn poll_player(&mut self, window: &mut Window) -> bool {
+        let sample_changed = self.poll_typing_preview(window.is_window_active());
         if self.controls.rate != self.player.rate {
             self.seek(self.position);
         }
@@ -175,9 +190,16 @@ impl Workspace {
         }
         let guides = self.controls.guides && !self.mode.focused;
         let key = (view_time.to_bits(), guides, self.controls.fast, budget);
-        if !changed && player.rendered == Some(key) {
-            return false;
+        // A language change is a preference, not a project edit. Repaint
+        // a paused typing badge even when its time and revision are fixed.
+        let hint_language = self
+            .project
+            .show_keyboard
+            .then(|| crate::export::keyboard::title(crate::keyboard::Activity::Typing));
+        if !changed && player.rendered == Some(key) && player.hint_language == hint_language {
+            return sample_changed;
         }
+        player.hint_language = hint_language;
         player.rendered = Some(key);
         let frame = if self.crop.is_some() {
             player.raw_frame()
@@ -245,7 +267,10 @@ impl Workspace {
             .items_center()
             .justify_center()
             .bg(rgb(c.bg))
-            .child(picture.when(!self.mode.focused, |b| b.child(self.motion_overlay(cx))))
+            .child(picture.when(!self.mode.focused, |b| {
+                b.child(self.motion_overlay(cx))
+                    .child(self.keyboard_hint_overlay(cx))
+            }))
             .into_any_element()
     }
 }
@@ -318,6 +343,8 @@ impl Player {
                 editor::paint_sticker(&cr, image, &crate::title::pose(sticker, t), canvas);
             }
         }
+        self.hint = crate::export::keyboard::preview(&cr, p, t, canvas)
+            .map(|(rect, activity)| keyboard_hint::Target::new(rect, activity, t, w, h));
         for cue in p.cues.iter().filter(|c| c.start <= t && t < c.end) {
             crate::export::subtitle::paint(
                 &cr,

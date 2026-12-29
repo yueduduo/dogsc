@@ -34,6 +34,7 @@ pub(in crate::export) struct Fingerprint {
     base: String,
     pointers: HashMap<usize, String>,
     zooms: Vec<Zoom>,
+    hints: Vec<crate::keyboard::Clip>,
     fps: f64,
 }
 
@@ -76,6 +77,7 @@ impl Fingerprint {
             base: hash.string()?,
             pointers: HashMap::new(),
             zooms,
+            hints: crate::export::keyboard::windows(p),
             fps: f64::from(fps),
         })
     }
@@ -162,6 +164,26 @@ impl Fingerprint {
             if overlaps(mask.start, mask.end) {
                 add(&mut hash, mask);
             }
+        }
+        // The final display windows include merged typing runs and authored
+        // trims. Sound-only edits never evict prepared pictures. Include the
+        // original window onset even when a loop spans multiple batches.
+        let from = self.hints.partition_point(|v| v.end * self.fps <= first);
+        for hint in self.hints[from..]
+            .iter()
+            .take_while(|v| v.start * self.fps < last)
+        {
+            add(
+                &mut hash,
+                (
+                    "keyboard-graphite-v3",
+                    p.keyboard_style.normalized(),
+                    hint.start,
+                    hint.end,
+                    hint.activity,
+                    crate::export::keyboard::title(hint.activity),
+                ),
+            );
         }
         for cue in &p.cues {
             if overlaps(cue.start, cue.end) {

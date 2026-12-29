@@ -376,6 +376,11 @@ impl Bar {
         let s = self.prefs.borrow().clone();
         let mut cfg = Capture {
             fps: s.fps,
+            surface_filter: capture::CaptureSurfaceFilter {
+                hide_desktop: s.hide_desktop,
+                hide_dock: s.hide_dock,
+                recorder: None,
+            },
             encoding: s.encoding.for_target(s.source_mode == 1),
             cursor: s.cursor,
             clicks: s.clicks,
