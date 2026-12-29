@@ -16,8 +16,8 @@ struct Take {
 }
 
 impl Take {
-    fn start(config: &Capture, root: PathBuf, kind: &str) -> Result<Self> {
-        let recorder = Recorder::start(config.clone(), &root)?;
+    fn start(config: &Capture, root: PathBuf, kind: &str, preview: bool) -> Result<Self> {
+        let recorder = Recorder::start_with_preview(config.clone(), &root, preview)?;
         recovery::save(&root, kind, &[], &[])?;
         Ok(Self {
             root,
@@ -35,11 +35,17 @@ pub struct Session {
     active: Option<Take>,
     saved: Option<Project>,
     desktop_style: bool,
+    show_pointer: bool,
+    preview: bool,
 }
 
 impl Session {
     pub fn with_desktop_style(mut self) -> Self {
         self.desktop_style = true;
+        self
+    }
+    pub(crate) fn show_pointer(mut self, visible: bool) -> Self {
+        self.show_pointer = visible;
         self
     }
     pub fn create(
@@ -48,8 +54,20 @@ impl Session {
         title: Option<&str>,
         kind: &str,
     ) -> Result<(PathBuf, Self)> {
+        Self::create_with_preview(config, parent, title, kind, false)
+    }
+    pub(crate) fn camera_frame(&self) -> Option<Vec<u8>> {
+        self.active.as_ref()?.recorder.camera_frame()
+    }
+    pub(crate) fn create_with_preview(
+        config: Capture,
+        parent: &Path,
+        title: Option<&str>,
+        kind: &str,
+        preview: bool,
+    ) -> Result<(PathBuf, Self)> {
         let root = manifest::create_package(parent, title)?;
-        match Self::start(config, &root, kind) {
+        match Self::start_with_preview(config, &root, kind, preview) {
             Ok(session) => Ok((root, session)),
             Err(e) => {
                 // Remove only empty directories we just created. Keep any
@@ -64,13 +82,16 @@ impl Session {
     }
 
     pub fn start(config: Capture, root: &Path, kind: &str) -> Result<Self> {
+        Self::start_with_preview(config, root, kind, false)
+    }
+    fn start_with_preview(config: Capture, root: &Path, kind: &str, preview: bool) -> Result<Self> {
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let lock = std::fs::File::open(&root).map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|_| "该工程正在使用中")?;
         if root.join("project.json").exists() || root.join("linux.json").exists() {
             return Err("请使用新建的空录制工程。".into());
         }
-        let take = Take::start(&config, root, kind)?;
+        let take = Take::start(&config, root, kind, preview)?;
         Ok(Self {
             _lock: lock,
             config,
@@ -78,6 +99,8 @@ impl Session {
             active: Some(take),
             saved: None,
             desktop_style: false,
+            show_pointer: true,
+            preview,
         })
     }
 
@@ -143,7 +166,7 @@ impl Session {
         // before the outer manifest can be atomically replaced.
         let name = format!("take-{:04}", project.sources.len() + 1);
         let root = manifest::create_package(&project.root.join("media"), Some(&name))?;
-        self.active = Some(Take::start(&self.config, root, &self.kind)?);
+        self.active = Some(Take::start(&self.config, root, &self.kind, self.preview)?);
         Ok(())
     }
 
@@ -169,6 +192,12 @@ impl Session {
         } else {
             if self.desktop_style {
                 crate::scene::apply_mac_defaults(&mut part);
+                if !self.show_pointer && part.cursor.asset_id != "system.hidden" {
+                    part.cursor.hidden_style = Some(std::mem::replace(
+                        &mut part.cursor.asset_id,
+                        "system.hidden".into(),
+                    ));
+                }
                 // The recorder has already applied the selected camera mirror.
                 part.scene.camera_mirrored = false;
                 part.save()?;

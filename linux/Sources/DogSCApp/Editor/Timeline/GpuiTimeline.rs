@@ -150,6 +150,7 @@ struct ScrollBar {
 
 #[derive(Default)]
 pub(super) struct TimelineState {
+    hover_time: Option<f64>,
     overview_hover: Option<overview::Part>,
     markers: markers::Display,
     marker_edge: bool,
@@ -185,6 +186,18 @@ pub(super) struct TimelineState {
 }
 
 impl TimelineState {
+    pub(super) fn set_snap(&mut self, enabled: bool) {
+        if self.snap != enabled {
+            self.snap = enabled;
+            self.magnet = Default::default();
+        }
+    }
+
+    fn set_hover_time(&mut self, time: Option<f64>, skim: bool) {
+        self.hover_time = time;
+        self.skim = time.filter(|_| skim);
+    }
+
     pub(super) fn clear_selection(&mut self) {
         self.markers = Default::default();
         self.multiple = None;
@@ -526,7 +539,11 @@ impl Workspace {
                 rgb(color),
             ));
         };
-        if let Some(rest) = t.skim.map(x).filter(|p| (0.0..=t.width()).contains(p)) {
+        if let Some(rest) = t
+            .hover_time
+            .map(x)
+            .filter(|p| (0.0..=t.width()).contains(p))
+        {
             line(window, left + rest, 5., height - 5., 0x798293);
         }
         if let Some(at) = t
@@ -584,25 +601,15 @@ impl Workspace {
             .ok()
     }
 
-    pub(super) fn show_shortcuts(&mut self, w: &Window) {
-        self.settings = false;
-        let size = w.viewport_size();
-        self.timeline.gesture_revision.clone_from(&self.revision);
-        self.timeline.menu = Some((
-            Menu::Keys,
-            point(
-                size.width - px(20. * self.layout.zoom),
-                size.height - px(216. * self.layout.zoom),
-            ),
-        ));
-    }
-
     pub(super) fn timeline_view(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.poll_timeline_media(window);
+        if !settings::skimming() {
+            self.timeline.skim = None;
+        }
         self.timeline.ui_scale = Some(self.layout.zoom);
         if self.timeline.gesture_revision != self.revision {
             // An external edit may replace the same index with another
@@ -682,7 +689,7 @@ impl Workspace {
                 if !entered {
                     this.timeline.overview_hover = None;
                     this.timeline.markers.hovered = None;
-                    this.timeline.skim = None;
+                    this.timeline.set_hover_time(None, false);
                     cx.notify();
                 }
             }))
@@ -734,7 +741,7 @@ impl Workspace {
         self.timeline.gesture = None;
         self.timeline.marquee = None;
         self.timeline.projection = None;
-        self.timeline.skim = None;
+        self.timeline.set_hover_time(None, false);
         if self.playing {
             self.toggle_play();
         }
@@ -1068,9 +1075,10 @@ impl Workspace {
             t.resizing = t
                 .resize_edge(&t.rows(&self.project, self.active), x, y)
                 .is_some();
-            t.skim =
+            let hover =
                 (x >= t.view.left() && x < t.view.left() + t.width() && y >= 0. && y < t.height())
                     .then(|| t.time(&self.project, x));
+            t.set_hover_time(hover, settings::skimming());
         }
         cx.notify();
     }

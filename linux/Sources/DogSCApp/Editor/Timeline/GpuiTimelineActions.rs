@@ -28,6 +28,7 @@ pub(super) enum Command {
     Snap,
     Zoom(f64),
     Assist,
+    Shortcuts,
     Freeze,
     Subtitle,
     Voice,
@@ -117,6 +118,7 @@ impl Workspace {
         key: &str,
         ctrl: bool,
         shift: bool,
+        cx: &mut App,
     ) -> bool {
         use Command::*;
         if key == "escape" {
@@ -164,6 +166,10 @@ impl Workspace {
             (true, "v") if shift => Attributes,
             (true, "v") => Paste,
             (true, "d") => Duplicate,
+            (false, "a") => Tool(0),
+            (false, "b") => Tool(1),
+            (false, "h") => Tool(2),
+            (false, "f") => Zoom(-View::MAX_LEVEL),
             (false, "m") => Mark,
             (false, "n") => Snap,
             (false, "q") => Ripple(true),
@@ -172,7 +178,7 @@ impl Workspace {
             (false, "d" | "delete" | "backspace") => Delete,
             _ => return false,
         };
-        self.timeline_command(cmd, None, Point::default());
+        self.timeline_command(cmd, None, Point::default(), cx);
         true
     }
 
@@ -181,6 +187,7 @@ impl Workspace {
         cmd: Command,
         target: Option<usize>,
         position: Point<Pixels>,
+        cx: &mut App,
     ) {
         self.timeline.menu = None;
         self.timeline.gesture = None;
@@ -238,12 +245,12 @@ impl Workspace {
                         }
                     }
                     self.timeline.clipboard = Some(Clipboard::Single(Box::new(copy)));
-                    self.status = if matches!(cmd, Cut) {
-                        "已剪切片段 · Ctrl+V 粘贴"
+                    let verb = if matches!(cmd, Cut) {
+                        "剪切"
                     } else {
-                        "已复制片段 · Ctrl+V 粘贴"
-                    }
-                    .into();
+                        "复制"
+                    };
+                    self.status = format!("已{verb}片段 · {} 粘贴", bindings::label("paste"));
                 } else {
                     self.timeline_paste(copy, index);
                 }
@@ -352,9 +359,18 @@ impl Workspace {
             Toggle(lane) => self.timeline.toggle_track(lane),
             Show => self.timeline.reset_tracks(),
             Waves(only) => self.timeline.waves_only = only,
-            Snap => self.timeline.snap = !self.timeline.snap,
+            Snap => {
+                self.timeline.set_snap(!self.timeline.snap);
+                settings::set_snap(self.timeline.snap, cx);
+            }
             Zoom(delta) => self.timeline.zoom(delta, at / self.project.duration()),
             Assist => self.open_assistant(),
+            Shortcuts => {
+                self.settings = false;
+                if let Err(e) = settings::open(settings::Section::Shortcuts, cx) {
+                    self.status = e;
+                }
+            }
             Freeze => {
                 self.edit(|p| p.freeze(at, 2.));
             }

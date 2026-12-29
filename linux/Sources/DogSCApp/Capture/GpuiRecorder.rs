@@ -12,6 +12,8 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Instant,
 };
+#[path = "GpuiCameraBubble.rs"]
+mod camera_bubble;
 #[path = "GpuiRecorderInput.rs"]
 mod editing;
 #[path = "MicrophoneRecorder.rs"]
@@ -24,7 +26,7 @@ mod selection;
 mod take;
 #[path = "GpuiRecorderView.rs"]
 mod view;
-use preferences::Settings;
+pub(in crate::workspace) use preferences::{PreviewShape, Settings};
 use take::Take;
 
 const MODES: [(&str, &str, &str); 5] = [
@@ -126,11 +128,13 @@ struct Recorder {
     options: Vec<String>,
     targets: Vec<Target>,
     pending: Option<Capture>,
+    take_preferences: Option<Settings>,
     transfer: Option<Receiver<Result<Transfer>>>,
     session: Option<Session>,
     keys: Option<Hotkeys>,
     review: Option<Take>,
     camera: Option<view::camera::Studio>,
+    bubble: Option<WindowHandle<camera_bubble::Bubble>>,
     deadline: Instant,
     status: String,
     health_warning: Option<String>,
@@ -143,6 +147,7 @@ struct Recorder {
     waiting_for_editor: bool,
     beside_editor: bool,
     choosing_path: bool,
+    below_preferences: bool,
     placed: bool,
 }
 
@@ -150,6 +155,49 @@ fn recorder_window(cx: &App) -> Option<WindowHandle<Recorder>> {
     cx.windows()
         .into_iter()
         .find_map(|w| w.downcast::<Recorder>())
+}
+
+pub(super) fn sync_preferences(cx: &mut App) {
+    let Some(handle) = recorder_window(cx) else {
+        return;
+    };
+    let _ = handle.update(cx, |recorder, window, cx| {
+        let next = Settings::load();
+        if next.mic != recorder.prefs.mic {
+            recorder.meter.dismiss();
+            if recorder.page == Page::Mic {
+                recorder.meter.open();
+            }
+        }
+        recorder.prefs = next;
+        recorder.dark = settings::dark();
+        if matches!(recorder.page, Page::Quality | Page::Mic) {
+            recorder.layout(window, cx);
+        }
+        cx.notify();
+    });
+}
+
+pub(super) fn replay_intro(cx: &mut App) -> ProjectResult<()> {
+    if recorder_window(cx).is_none() {
+        open_recorder(cx)?;
+    }
+    let handle = recorder_window(cx).ok_or("无法打开录制条")?;
+    handle
+        .update(cx, |recorder, window, cx| {
+            if !matches!(
+                recorder.action(),
+                RecorderAction::Show | RecorderAction::Hide
+            ) && !matches!(recorder.page, Page::Tour(_))
+            {
+                return Err("请先完成录制或关闭当前录制面板，再查看新手引导。".to_string());
+            }
+            recorder.restore(window, cx);
+            recorder.show(Page::Tour(0), window, cx);
+            window.activate_window();
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?
 }
 
 fn has_editor(cx: &App) -> bool {
@@ -310,19 +358,18 @@ impl Recorder {
             resolution_open: false,
             meter: microphone::InputMeter::default(),
             focus,
-            dark: matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            dark: settings::dark(),
             compact: false,
             options: vec![],
             targets: vec![],
             pending: None,
+            take_preferences: None,
             transfer: None,
             session: None,
             keys: None,
             review: None,
             camera: None,
+            bubble: None,
             deadline: Instant::now(),
             status: String::new(),
             health_warning: None,
@@ -335,6 +382,7 @@ impl Recorder {
             waiting_for_editor: false,
             beside_editor: has_editor(cx),
             choosing_path: false,
+            below_preferences: false,
             placed: false,
         }
     }
@@ -412,6 +460,7 @@ impl Recorder {
         }
         if page == Page::Setup {
             self.pending = None;
+            self.take_preferences = None;
             if let Some(take) = self.review.take() {
                 take.unload(w)
             }
@@ -436,7 +485,7 @@ impl Recorder {
         let menu_height = |n: usize| 116. + 34. * n.clamp(1, 8) as f32;
         let (width, height) = match self.page {
             Page::Setup => (358., 102.),
-            Page::Menu => (358., 388.),
+            Page::Menu => (358., 422.),
             Page::Tour(_) => (490., 304.),
             Page::Quality => (358., 373. + self.quality_extra()),
             Page::Preview => (502., 424.),
@@ -607,6 +656,9 @@ impl Recorder {
         self.countdown(cfg, w, cx);
     }
     fn countdown(&mut self, cfg: Capture, w: &mut Window, cx: &mut Context<Self>) {
+        // Settings may change from the editor while this take is in progress.
+        // Keep its location, minimization, appearance and completion action.
+        self.take_preferences = Some(self.prefs.clone());
         self.pending = Some(cfg);
         self.deadline = Instant::now() + Duration::from_secs(self.prefs.delay.into());
         self.show(Page::Countdown, w, cx);
@@ -623,7 +675,13 @@ impl Recorder {
         self.keys = Hotkeys::new().ok();
         // Hiding is only safe when both the shortcut and a real WM are
         // available. Restoring the bar is always possible via its task entry.
-        let minimize = self.prefs.minimize && self.keys.is_some() && selection::managed();
+        let minimize = self
+            .take_preferences
+            .as_ref()
+            .unwrap_or(&self.prefs)
+            .minimize
+            && self.keys.is_some()
+            && selection::managed();
         if minimize {
             w.minimize_window();
             self.hidden = true;
@@ -631,6 +689,7 @@ impl Recorder {
         self.deadline = Instant::now() + Duration::from_millis(if minimize { 220 } else { 1 });
     }
     fn stop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_bubble(cx);
         let Some(session) = self.session.take() else {
             return;
         };
@@ -654,7 +713,12 @@ impl Recorder {
             }
             Ok(Transfer::Finished(p)) => {
                 self.remember(&p.root);
-                if self.prefs.open_editor {
+                if self
+                    .take_preferences
+                    .take()
+                    .unwrap_or_else(|| self.prefs.clone())
+                    .open_editor
+                {
                     self.edit(*p, 0., w, cx)
                 } else {
                     self.review = Some(Take::new(*p));
@@ -672,6 +736,16 @@ impl Recorder {
             selection::initialize(w);
             self.layout(w, cx);
             self.placed = true;
+        }
+        // The idle strip and the settings window both start centred. Restore
+        // its normal always-on-top level as soon as settings loses focus.
+        let below = self.page.action() == RecorderAction::Hide
+            && cx
+                .active_window()
+                .is_some_and(|h| h.downcast::<settings::SettingsView>().is_some());
+        if below != self.below_preferences {
+            self.below_preferences = below;
+            selection::set_above(w, !below);
         }
         if self.beside_editor && !has_editor(cx) {
             self.beside_editor = false;
@@ -710,12 +784,24 @@ impl Recorder {
                 let Some(config) = self.pending.take() else {
                     return 32;
                 };
-                let kind = MODES[self.prefs.source_mode as usize].2;
-                let result = Session::create(config, &self.prefs.directory, None, kind)
-                    .map(|(_, s)| Transfer::Started(Box::new(s.with_desktop_style())));
+                let prefs = self.take_preferences.as_ref().unwrap_or(&self.prefs);
+                let kind = MODES[prefs.source_mode as usize].2;
+                let result = Session::create_with_preview(
+                    config,
+                    &prefs.directory,
+                    None,
+                    kind,
+                    prefs.camera_preview,
+                )
+                .map(|(_, s)| {
+                    Transfer::Started(Box::new(
+                        s.with_desktop_style().show_pointer(prefs.show_pointer),
+                    ))
+                });
                 self.transition(result, w, cx);
             }
             Page::Live | Page::Memo | Page::Script => {
+                self.update_bubble(w, cx);
                 if self.page == Page::Script {
                     self.script.tick();
                 }

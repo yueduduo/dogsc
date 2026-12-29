@@ -3,42 +3,56 @@ use std::path::PathBuf;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub(super) struct Settings {
+pub(crate) struct Settings {
     #[serde(default)]
-    pub(super) language: u32,
-    pub(super) source_mode: u32,
-    pub(super) recent_project: Option<PathBuf>,
-    pub(super) open_editor: bool,
-    pub(super) directory: PathBuf,
-    pub(super) fps: u32,
-    pub(super) encoding: crate::capture::CaptureEncoding,
-    pub(super) delay: u32,
-    pub(super) cursor: bool,
-    pub(super) clicks: bool,
-    pub(super) minimize: bool,
-    pub(super) mic: Option<String>,
-    pub(super) system: Option<String>,
-    pub(super) camera: Option<String>,
+    pub(crate) language: u32,
+    pub(crate) source_mode: u32,
+    pub(crate) recent_project: Option<PathBuf>,
+    pub(crate) open_editor: bool,
+    pub(crate) directory: PathBuf,
+    pub(crate) fps: u32,
+    pub(crate) encoding: crate::capture::CaptureEncoding,
+    pub(crate) delay: u32,
+    pub(crate) cursor: bool,
+    pub(crate) clicks: bool,
+    pub(crate) show_pointer: bool,
+    pub(crate) camera_preview: bool,
+    pub(crate) preview_shape: PreviewShape,
+    pub(crate) minimize: bool,
+    pub(crate) mic: Option<String>,
+    pub(crate) preferred_mic: Option<String>,
+    pub(crate) system: Option<String>,
+    pub(crate) camera: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PreviewShape {
+    #[default]
+    Circle,
+    RoundedSquare,
+    SourceAspect,
 }
 
 impl Settings {
-    fn path() -> PathBuf {
+    pub(crate) fn path() -> PathBuf {
         glib::user_config_dir().join("dogsc/recorder.json")
     }
 
-    pub(super) fn load() -> Self {
+    pub(crate) fn load() -> Self {
         std::fs::read(Self::path())
             .ok()
             .and_then(|data| serde_json::from_slice::<Settings>(&data).ok())
             .filter(|s| {
                 matches!(s.delay, 0 | 3 | 5)
                     && matches!(s.fps, 30 | 60)
+                    && s.source_mode <= 4
                     && s.directory.is_absolute()
             })
             .unwrap_or_default()
     }
 
-    pub(super) fn save(&self) -> Result<(), String> {
+    pub(crate) fn save(&self) -> Result<(), String> {
         let path = Self::path();
         let dir = path.parent().unwrap();
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -59,13 +73,17 @@ impl Default for Settings {
             source_mode: 0,
             recent_project: None,
             open_editor: false,
-            fps: 30,
+            fps: 60,
             encoding: Default::default(),
-            delay: 3,
+            delay: 0,
             cursor: true,
             clicks: true,
+            show_pointer: true,
+            camera_preview: true,
+            preview_shape: PreviewShape::Circle,
             minimize: true,
             mic: None,
+            preferred_mic: None,
             system: None,
             camera: None,
         }

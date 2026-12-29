@@ -280,7 +280,11 @@ impl Workspace {
         } else {
             "复制"
         };
-        self.status = format!("已{name} {} 个片段 · Ctrl+V 粘贴", group.len());
+        self.status = format!(
+            "已{name} {} 个片段 · {} 粘贴",
+            group.len(),
+            bindings::label("paste")
+        );
         true
     }
 

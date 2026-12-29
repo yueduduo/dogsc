@@ -9,6 +9,53 @@ mod handles;
 pub(super) use card::MediaState;
 use handles::Excerpt;
 
+#[derive(Default)]
+pub(super) struct SharedFolder {
+    request: u64,
+    automatic: HashSet<PathBuf>,
+}
+
+impl SharedFolder {
+    fn replace(&mut self, files: &mut Vec<PathBuf>, incoming: Vec<PathBuf>) {
+        files.retain(|p| !self.automatic.contains(p));
+        self.automatic.clear();
+        let manual: HashSet<_> = files.iter().cloned().collect();
+        for path in incoming {
+            if !manual.contains(&path) && self.automatic.insert(path.clone()) {
+                files.push(path);
+            }
+        }
+    }
+}
+
+pub(in crate::workspace) fn asset_folder_config() -> PathBuf {
+    glib::user_config_dir().join("dogsc/asset-folder.json")
+}
+
+pub(in crate::workspace) fn asset_folder() -> Option<PathBuf> {
+    let data = fs::read(asset_folder_config()).ok()?;
+    serde_json::from_slice::<PathBuf>(&data)
+        .ok()
+        .filter(|p| p.is_absolute())
+}
+
+fn scan_shared_folder(path: &Path) -> ProjectResult<Vec<PathBuf>> {
+    let mut files = vec![];
+    for entry in fs::read_dir(path)
+        .map_err(|e| format!("无法读取素材库 · {e}"))?
+        .flatten()
+    {
+        if entry.file_type().is_ok_and(|t| t.is_file())
+            && !entry.file_name().as_encoded_bytes().starts_with(b".")
+            && local_asset(entry.path()).is_some()
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 pub(in crate::workspace) fn duration_label(time: f64) -> String {
     let seconds = time.round() as u64;
     if seconds >= 3600 {
@@ -366,10 +413,35 @@ pub(super) fn import_title(p: &mut Project, path: &Path, at: f64) -> ProjectResu
     Ok(i)
 }
 impl Workspace {
+    pub(in crate::workspace) fn reload_asset_folder(&mut self, cx: &mut Context<Self>) {
+        self.inspector.library_folder.request += 1;
+        let request = self.inspector.library_folder.request;
+        let task = cx.background_executor().spawn(async {
+            asset_folder().map_or_else(|| Ok(Vec::new()), |path| scan_shared_folder(&path))
+        });
+        cx.spawn(async move |entity, cx| {
+            let files = task.await;
+            let _ = entity.update(cx, |e, cx| {
+                let st = &mut e.inspector;
+                if st.library_folder.request != request {
+                    return;
+                }
+                let files = files.unwrap_or_else(|error| {
+                    e.status = error;
+                    Vec::new()
+                });
+                st.library_folder.replace(&mut st.files, files);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::workspace) fn add_external_file(&mut self, path: PathBuf) {
         if !path.is_file() || local_asset(path.clone()).is_none() {
             return;
         }
+        self.inspector.library_folder.automatic.remove(&path);
         if !self.inspector.files.contains(&path) {
             self.inspector.files.push(path);
         }

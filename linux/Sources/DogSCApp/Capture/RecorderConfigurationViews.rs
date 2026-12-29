@@ -36,6 +36,9 @@ impl Recorder {
             return;
         }
         self.status.clear();
+        if name.is_some() {
+            self.prefs.preferred_mic.clone_from(&name);
+        }
         self.prefs.mic = name;
         self.persist();
         self.layout(w, cx);

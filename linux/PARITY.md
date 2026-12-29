@@ -9,9 +9,18 @@
 - 左下角可切换录制条，或从[最近项目](Sources/DogSCApp/Editor/Library/GpuiRecentProjects.rs)打开独立工程、将原片导入素材库。最近项目卡片可按每秒 10 帧静音预览。素材卡按 40 个位置抽帧浏览，支持双手柄调整插入范围。后台导出时关闭工程会先询问是否停止导出。
 - [XIM 输入适配](Support/xim-ctext/lib.rs)用于接收 IBus 的 GB2312 预编辑和上屏数据。实测工程改名、拼音输入、全角标点和助手输入。未涵盖全部输入法、字符集和候选面板。
 
-- 可在[实拍页](docs/preview.html)查看 22 组窗口状态。在浏览器打开[本地截图对照](docs/compare.html)。左侧取自上游 2340 × 1530 截图，右侧取自 Ubuntu 上实际运行的 GPUI 窗口。两边按 1170 × 765 的逻辑尺寸显示。项目时长、播放头和字幕选中位置一致，视频内容不同。离线对照页依赖仓库里的两张图。
+- 可在[实拍页](docs/preview.html)查看 33 组窗口状态。在浏览器打开[本地截图对照](docs/compare.html)。左侧取自上游 2340 × 1530 截图，右侧取自 Ubuntu 上实际运行的 GPUI 窗口。两边按 1170 × 765 的逻辑尺寸显示。项目时长、播放头和字幕选中位置一致，视频内容不同。离线对照页依赖仓库里的两张图。
 - [GPUI 窗口测试](Tools/GpuiCheck.rs)在独立桌面打开实际程序，使用 X11 事件点击字幕、助手、应用、撤销和外观设置。[图标报告](docs/icons.html)从 2340 × 1530 两倍截图测量 59 个区域的实际笔画尺寸、中心偏移和灰度轮廓相似度。2 倍窗口实测 59 个图标的宽高和笔画中心均相同，灰度余弦相似度最低为 0.955。报告只覆盖这些区域。主程序从 [GpuiWorkspace.rs](Sources/DogSCApp/Editor/GpuiWorkspace.rs) 启动，旧 GTK 代码留作回归测试与共享的媒体处理实现。
 - `linux/Sources` 复用五个上游模块名和全部子目录。[目录检查](Tests/RecorderCoreTests/ProjectTests.rs) 会核对每个目录中的实现。职责相近的 Swift 文件合并为 Rust 模块。图标、字体及授权、英文词表和交互音效共用原版资源。GPUI 界面当前以中文为主。未移植 Sparkle 更新。
+
+## 体验设置
+
+[标志](Sources/DogSCApp/DesignSystem/DogArtwork.rs)按原版逻辑区分尺寸。25 点以内使用单色轮廓和放大的眼睛，较大标志使用渐变插画，超过 40 点再增加耳朵、鼻子和项圈细节。
+
+- [设置窗口](Sources/DogSCApp/App/AppSettingsWindowController.rs)与 [Mac 原版](../Sources/DogSCApp/App/AppSettingsWindowController.swift)使用相同的 490 × 490 首选尺寸、462 × 396 最小尺寸和可见区域居中规则。概览、录制、编辑与导出、快捷键、通用、AI、权限和关于的滚动位置独立保存。关闭 X11 合成时使用不透明直角矩形，避免透明区域露黑。部分录制条和编辑器文字仍为中文。
+- [设置回归](Tests/DogSCAppTests/AppSettingsProbe.rs)在隔离的 1× 和 2× 桌面验证七个详情入口、窗口中心、四角像素、编辑器背景、外观同步、偏好写入和冷启动恢复。[快捷键](Sources/DogSCApp/Editor/Shell/EditorShortcutMap.rs)支持 32 个自定义操作，保留冲突检查，GPUI 键位单独存入 `editor-bindings.json`。
+- [权限页](Sources/DogSCApp/App/GeneralSettings.rs)检查 X11、输入设备和编解码支持。尚无键盘提示、自动隐藏桌面图标与程序坞、应用内安装更新。Linux 使用手动安装的 Debian 包。窗口录制与仅相机录制支持[相机悬浮窗](Sources/DogSCApp/Capture/GpuiCameraBubble.rs)，整屏和区域模式隐藏浮窗。
+- [响度自适应](Sources/DogSCApp/MediaEngine/AudioLoudnessAnalyzer.rs)对原始录制轨进行测量，预览与导出共享增益。初次分析完成前预览使用原音量。后加音乐与音效保持用户设置的音量。提示音由 Rust 合成，验证使用虚拟声卡。
 
 ## 录制
 
@@ -39,7 +48,7 @@
 - [工程格式](Sources/DogSCApp/Persistence/ProjectStore.rs)支持第 23–28 版中的一部分字段。Linux 新建工程使用版本 28 和 `dogscLinux` 扩展。对 Mac 工程的修改写入 `linux.json`，保留原始 `project.json`。再次打开优先读 Linux 副本，Mac 后续编辑不会自动合并。请在副本上检查声音、遮罩及裁切。
 - 多来源工程支持导入工程内部媒体。相机、麦克风和指针可根据时间偏移、速率和锚点校正。测试使用手写清单及合成素材。支持主素材、额外素材及片段独立裁切。双色素材保存重开后解码 30 帧，分别核对两段画面。Mac 主轨插入媒体、独立场景、自定义相机内容裁切及部分相机动画仍有不支持的字段。未在 Mac 实机完成往返验收。
 - [本地转写](Sources/DogSCApp/MediaEngine/Transcription.rs)需要 whisper.cpp 的 `whisper-cli` 和模型。包内不含模型。测试用替身程序验证音频、参数、取消和字幕写入，不衡量识别质量。
-- [剪辑助手](Sources/DogSCApp/Agent/GpuiAssistant.rs)以内嵌侧栏展示对话、操作记录、变更摘要和撤销，本机可结合字幕中的独立语气词、相邻重录和录制点击生成组合建议，支持逐条定位和整轮预览。没有进行语义口误或无声停顿推断。也可通过 Codex 或 Claude Code 客户端生成计划，确认后修改时间线。Antigravity 仅提供手动 JSON 交换。测试未调用在线账号，未覆盖全部视听分析和多轮工作过程。
+- [剪辑助手](Sources/DogSCApp/Agent/GpuiAssistant.rs)以内嵌侧栏展示对话、操作记录、变更摘要和撤销，本机可结合字幕中的独立语气词、相邻重录和录制点击生成组合建议，支持逐条定位和整轮预览。没有进行语义口误或无声停顿推断。也可通过 Codex 或 Claude Code 客户端生成计划，确认后修改时间线。[AI 设置](Sources/DogSCApp/Agent/AppSettingsAIPage.rs)支持模型选择和上下文开关。Antigravity 和 OpenCode 可以复制 MCP 配置，不直接修改外部工具。测试未调用在线账号，未覆盖全部视听分析和多轮工作过程。
 - [MCP](Sources/DogSCMCP/main.rs)提供部分上游工具，实际名单以 `tools/list` 为准。标记可返回区间和重复出现的位置。同一帧的相同请求可重试，不改动撤销历史。独立会话锁定工程并即时保存。连接已打开的剪辑台时通过本机 Unix 套接字进入编辑器的撤销历史，提交时自动保存。
 
 ## 验收

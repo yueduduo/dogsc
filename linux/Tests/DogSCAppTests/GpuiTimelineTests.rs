@@ -1,6 +1,23 @@
 use super::*;
 use crate::project::Source;
 
+#[test]
+fn skimming_controls_video_hover_but_keeps_the_reference_line_and_clears_snap() {
+    let (mut t, p) = fixture();
+    t.set_hover_time(Some(1.5), false);
+    assert_eq!(t.hover_time, Some(1.5));
+    assert_eq!(t.skim, None);
+    t.set_hover_time(Some(1.5), true);
+    assert_eq!(t.skim, Some(1.5));
+    t.set_hover_time(None, true);
+    assert!(t.hover_time.is_none() && t.skim.is_none());
+    t.set_snap(true);
+    assert_eq!(t.magnetic(&p, 1.49, &[0.], None, Some(1.5)), 1.5);
+    t.set_snap(false);
+    assert_eq!(t.magnet.target(), None);
+    assert_eq!(t.magnetic(&p, 1.49, &[0.], None, Some(1.5)), 1.49);
+}
+
 fn fixture() -> (TimelineState, Project) {
     let t = TimelineState::default();
     t.bounds.set(Bounds::new(

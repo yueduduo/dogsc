@@ -18,6 +18,29 @@ fn trim(zoom: f32) -> Drag {
 }
 
 #[test]
+fn shared_folder_refresh_preserves_manual_files_and_avoids_hidden_or_linked_media() {
+    use super::super::{scan_shared_folder, SharedFolder};
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for entry in ["a.PNG", "b.mp4", "c.txt", ".ignored.jpg"] {
+        fs::write(dir.join(entry), []).unwrap();
+    }
+    fs::create_dir(dir.join("directory.mov")).unwrap();
+    std::os::unix::fs::symlink(dir.join("a.PNG"), dir.join("link.png")).unwrap();
+    let shared = scan_shared_folder(dir).unwrap();
+    assert_eq!(shared, [dir.join("a.PNG"), dir.join("b.mp4")]);
+    let manual = vec![dir.join("a.PNG"), dir.join("manual.mp3")];
+    let mut files = manual.clone();
+    let mut folder = SharedFolder::default();
+    folder.replace(&mut files, shared.clone());
+    folder.replace(&mut files, shared);
+    assert_eq!(files.len(), 3);
+    folder.replace(&mut files, vec![]);
+    assert_eq!(files, manual);
+}
+
+#[test]
 fn trim_bounds_are_identical_across_zoom_and_fine_mode_is_incremental() {
     for zoom in [0.7, 1., 1.25, 1.5, 2.] {
         let mut drag = trim(zoom);

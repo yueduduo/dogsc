@@ -102,6 +102,18 @@ fn path() -> PathBuf {
     glib::user_config_dir().join("dogsc/editor-layout.json")
 }
 
+pub(super) fn restore_default_panels() -> std::io::Result<()> {
+    if !path().exists() {
+        return Ok(());
+    }
+    let mut layout = Layout::load(size(px(1170.), px(765.)));
+    layout.prefs = Preferences {
+        requested: layout.prefs.requested,
+        ..Default::default()
+    };
+    layout.save()
+}
+
 // GPUI 0.2.2 passes window_min_size straight through to WM_NORMAL_HINTS.
 // The X server expects physical pixels even when the viewport uses points.
 pub(super) fn physical_minimum(display: Size<Pixels>, scale: f32) -> Size<Pixels> {

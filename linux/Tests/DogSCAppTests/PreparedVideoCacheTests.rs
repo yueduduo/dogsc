@@ -34,6 +34,7 @@ fn fixture(root: &Path) -> (Project, Vault) {
         root: root.join("cache"),
         limit: 10_000_000,
         reserve: 0,
+        session: None,
     };
     (p, vault)
 }
@@ -363,6 +364,7 @@ fn prepared_video_vault_is_private_bounded_and_rejects_symbolic_links() {
         root: temp.path().join("cache"),
         limit: 9,
         reserve: 0,
+        session: None,
     };
     vault.open().unwrap();
     assert_eq!(vault.root.metadata().unwrap().mode() & 0o077, 0);

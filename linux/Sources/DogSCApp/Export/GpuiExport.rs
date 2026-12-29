@@ -128,6 +128,21 @@ impl Drop for Worker {
 }
 
 impl ExportState {
+    fn show_editor(&mut self, project: Project, selected: Option<usize>, offset: f64) {
+        if self.job.is_some() || self.finished.is_some() {
+            self.visible = true;
+            return;
+        }
+        let folder = settings::editor::export_directory();
+        if let Ok(path) = &folder {
+            self.dir = path.clone();
+        }
+        self.show(project, selected, offset);
+        if let Err(error) = folder {
+            self.error = error;
+        }
+    }
+
     fn show(&mut self, p: Project, selected: Option<usize>, offset: f64) {
         self.visible = true;
         self.scroll.set_offset(Default::default());
@@ -362,7 +377,7 @@ impl Workspace {
         if self.playing {
             self.toggle_play();
         }
-        self.export.show(self.project.clone(), None, 0.);
+        self.export.show_editor(self.project.clone(), None, 0.);
     }
 
     pub(super) fn begin_selected_export(&mut self) {
@@ -376,7 +391,7 @@ impl Workspace {
         let offset = self.project.segments[..i].iter().map(|s| s.length()).sum();
         let mut selection = self.project.clone();
         selection.rebuild(vec![(i, selection.segments[i].clone())]);
-        self.export.show(selection, Some(i), offset);
+        self.export.show_editor(selection, Some(i), offset);
     }
 
     pub(super) fn export_key(&mut self, key: &str) -> bool {
@@ -443,9 +458,12 @@ impl Workspace {
             return self.export_preference_view(window, cx);
         }
         for frame in self.export.tiles.iter_mut().filter_map(Option::take) {
-            let _ = window.drop_image(frame);
+            release_image(window, frame);
         }
         if let Some(message) = self.export.poll() {
+            if self.export.finished.is_some() {
+                settings::editor::play_completion();
+            }
             self.status = message;
         }
         if self.export.job.is_some() {
@@ -908,8 +926,13 @@ impl Workspace {
                                 match result {
                                     Ok(Ok(Some(paths))) => {
                                         if let Some(path) = paths.into_iter().next() {
-                                            s.export.dir = path;
-                                            s.export.error.clear();
+                                            match settings::editor::remember_directory(&path) {
+                                                Ok(()) => {
+                                                    s.export.dir = path;
+                                                    s.export.error.clear();
+                                                }
+                                                Err(message) => s.export.error = message,
+                                            }
                                         }
                                     }
                                     Ok(Ok(None)) => {}

@@ -63,10 +63,13 @@ impl Workspace {
         if self.controls.rate != self.player.rate {
             self.seek(self.position);
         }
-        if self.volume != self.player.volume {
+        let index = self.index();
+        if self.player.playback.update_loudness(&self.project, index)
+            || self.volume != self.player.volume
+        {
             self.player
                 .playback
-                .volume(&self.project, self.index(), self.volume.into());
+                .volume(&self.project, index, self.volume.into());
             self.player.volume = self.volume;
         }
         // Hover previews must not move the edit point or change what a

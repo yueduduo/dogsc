@@ -3,13 +3,7 @@
 use super::*;
 use crate::export::prepared::{self, Pass, Span, Task, Vault};
 
-fn preference() -> PathBuf {
-    glib::user_config_dir().join("dogsc/prepare-video-when-idle")
-}
-
-static ENABLED: LazyLock<AtomicBool> =
-    LazyLock::new(|| AtomicBool::new(std::fs::read(preference()).as_deref().ok() != Some(b"0")));
-
+use crate::export::prepared::settings as preferences;
 enum Event {
     Ready(Span),
     Progress(f64),
@@ -77,6 +71,7 @@ impl Worker {
 #[derive(Default)]
 pub(super) struct Preparation {
     revision: String,
+    preferences_revision: u64,
     settings: VideoSettings,
     inspect: bool,
     paused: bool,
@@ -90,20 +85,17 @@ pub(super) struct Preparation {
 
 impl Preparation {
     pub(super) fn enabled() -> bool {
-        ENABLED.load(Ordering::Relaxed)
+        preferences::enabled()
+    }
+
+    pub(super) fn storage_paused(&self) -> bool {
+        self.error
+            .as_ref()
+            .is_some_and(|e| e.contains("磁盘空间") || e.contains("缓存上限"))
     }
 
     pub(super) fn toggle(&mut self) -> std::io::Result<()> {
-        let enabled = !Self::enabled();
-        let file = preference();
-        let dir = file
-            .parent()
-            .ok_or_else(|| std::io::Error::other("缺少配置目录"))?;
-        std::fs::create_dir_all(dir)?;
-        let tmp = tempfile::NamedTempFile::new_in(dir)?;
-        std::fs::write(tmp.path(), if enabled { b"1" } else { b"0" })?;
-        tmp.persist(&file)?;
-        ENABLED.store(enabled, Ordering::Relaxed);
+        preferences::set_enabled(!Self::enabled())?;
         self.interrupt();
         self.revision.clear();
         Ok(())
@@ -160,9 +152,15 @@ impl Preparation {
         self.poll();
         let settings = draft.unwrap_or(p.export_settings);
         let inspect = settings != p.export_settings;
-        if self.revision != revision || self.settings != settings || self.inspect != inspect {
+        let changed = preferences::revision();
+        if self.preferences_revision != changed
+            || self.revision != revision
+            || self.settings != settings
+            || self.inspect != inspect
+        {
             self.interrupt();
             self.revision = revision.into();
+            self.preferences_revision = changed;
             self.settings = settings;
             self.inspect = inspect;
             self.complete = false;
@@ -212,7 +210,9 @@ impl Preparation {
         }
         let percent = self.percent(duration);
         if let Some(error) = self.error.as_ref() {
-            return if error.contains("磁盘空间") {
+            return if error.contains("缓存上限") {
+                "已达缓存上限，可调高"
+            } else if error.contains("磁盘空间") {
                 "磁盘空间不足，已暂停"
             } else {
                 "本次按常规导出"

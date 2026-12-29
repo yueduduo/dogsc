@@ -3,6 +3,9 @@
 use super::*;
 #[path = "GpuiConversations.rs"]
 mod conversations;
+#[path = "AgentPreferences.rs"]
+pub(crate) mod preferences;
+use preferences::{Options, Shared, Target};
 #[path = "SpeechEditReview.rs"]
 mod speech_review;
 use crate::mcp::plan::{self, client::Provider};
@@ -13,8 +16,8 @@ use std::sync::{
     mpsc,
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Mode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Mode {
     #[default]
     Local,
     Copy,
@@ -32,7 +35,7 @@ impl Mode {
     fn may_submit(self, text: &str, clicked: bool) -> bool {
         clicked || self.provider().is_none() || text.starts_with('{')
     }
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         self.provider().map_or(
             if self == Self::Copy {
                 "复制请求"
@@ -63,6 +66,8 @@ impl Drop for Job {
 
 #[derive(Default)]
 pub(super) struct AssistantState {
+    synced: Option<Options>,
+    more: bool,
     mode: Mode,
     options: bool,
     actions: bool,
@@ -83,6 +88,34 @@ pub(super) struct AssistantState {
     scroll: ScrollHandle,
 }
 impl Workspace {
+    fn sync_assistant(&mut self, cx: &mut Context<Self>) {
+        preferences::ensure(cx);
+        let value = &cx.global::<Shared>().options;
+        let a = &mut self.assistant;
+        if a.synced.as_ref() != Some(value) || a.mode != value.mode {
+            a.mode = value.mode;
+            a.clicks = value.clicks;
+            a.captions = value.captions;
+            a.synced = Some(value.clone());
+            a.confirm_retry = None;
+        }
+    }
+    fn assistant_prefs(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Options)) {
+        if let Err(e) = preferences::update(cx, edit) {
+            self.status = e;
+        }
+        self.sync_assistant(cx);
+    }
+    fn assistant_settings(&mut self, cx: &mut Context<Self>) {
+        self.assistant.more = false;
+        self.assistant.options = false;
+        self.assistant.actions = false;
+        if let Err(e) =
+            crate::workspace::settings::open(crate::workspace::settings::Section::Ai, cx)
+        {
+            self.status = e;
+        }
+    }
     fn review_response(
         &mut self,
         result: ProjectResult<String>,
@@ -189,6 +222,12 @@ impl Workspace {
                 }
             };
             if let Some(provider) = a.mode.provider() {
+                let selection = cx
+                    .global::<Shared>()
+                    .options
+                    .selected(a.mode)
+                    .cloned()
+                    .unwrap_or_default();
                 let (tx, rx) = mpsc::channel();
                 let cancel = Arc::new(AtomicBool::new(false));
                 a.job = Some(Job {
@@ -200,7 +239,12 @@ impl Workspace {
                     started: Instant::now(),
                 });
                 std::thread::spawn(move || {
-                    let _ = tx.send(provider.generate(&request, &cancel));
+                    let _ = tx.send(provider.generate_with(
+                        &request,
+                        &cancel,
+                        &selection.model,
+                        &selection.effort,
+                    ));
                 });
             } else {
                 cx.write_to_clipboard(ClipboardItem::new_string(request));
@@ -253,6 +297,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_assistant(cx);
         self.assistant.expire(&self.revision);
         let c = palette(self.dark);
         let small =
@@ -339,6 +384,7 @@ impl Workspace {
                         .child(fill())
                         .child(glyph("chevron-right", 10., c.muted))
                         .on_click(cx.listener(move |s, _, _, cx| {
+                            let previous = s.assistant.mode;
                             s.assistant.mode = Mode::Local;
                             s.field = Default::default();
                             s.field.text = match i {
@@ -347,7 +393,8 @@ impl Workspace {
                                 _ => label,
                             }
                             .into();
-                            s.send_message(cx)
+                            s.send_message(cx);
+                            s.assistant.mode = previous;
                         })),
                 );
             }
@@ -675,11 +722,55 @@ impl Workspace {
                             .when(!a.can_start(), |d| d.opacity(0.4))
                             .tooltip(controls::tooltip("新对话", self.dark)),
                     )
-                    .child(small("more-ai", "more", |s, _, _| {
-                        s.assistant.options = !s.assistant.options;
-                        s.assistant.actions = false
-                    })),
+                    .child(
+                        small("more-ai", "more", |s, _, _| {
+                            s.assistant.more = !s.assistant.more;
+                            s.assistant.options = false;
+                            s.assistant.actions = false
+                        })
+                        .tooltip(controls::tooltip("更多助手操作", self.dark)),
+                    ),
             )
+            .when(a.more, |d| {
+                let mut menu = card().mx(ui(9.)).gap(ui(3.));
+                for (i, (label, icon)) in [
+                    ("复制 MCP 配置", "copy"),
+                    ("复制接入说明", "paste"),
+                    ("AI 助手设置", "settings"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    menu = menu.child(
+                        row()
+                            .id(("assistant-more", i))
+                            .rounded(ui(5.))
+                            .px(ui(6.))
+                            .py(ui(4.))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(c.well)))
+                            .child(glyph(icon, 12., c.muted))
+                            .child(label)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.assistant.more = false;
+                                if i == 2 {
+                                    s.assistant_settings(cx);
+                                } else {
+                                    let target = if i == 0 { Target::Other } else { Target::Help };
+                                    match target.config(&s.project.root) {
+                                        Ok(data) => {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(data));
+                                            s.status = "已复制当前工程的 MCP 接入信息。".into();
+                                        }
+                                        Err(e) => s.status = e,
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                d.child(menu)
+            })
             .child(messages);
         if a.options {
             let mut options = card().mx(ui(9.)).gap(ui(3.));
@@ -687,7 +778,7 @@ impl Workspace {
                 .into_iter()
                 .enumerate()
             {
-                let installed = mode.provider().is_none_or(|p| p.executable().is_some());
+                let installed = cx.global::<Shared>().available(mode);
                 options = options.child(
                     row()
                         .id(("ai-mode", i))
@@ -702,7 +793,7 @@ impl Workspace {
                         .when(mode == a.mode, |d| d.child(glyph("check", 12., c.blue)))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if installed {
-                                s.assistant.mode = mode;
+                                s.assistant_prefs(cx, |v| v.mode = mode);
                                 s.assistant.confirm_retry = None;
                                 s.assistant.options = false
                             }
@@ -710,6 +801,24 @@ impl Workspace {
                         })),
                 );
             }
+            options = options.child(
+                row()
+                    .id("assistant-model-settings")
+                    .cursor_pointer()
+                    .gap(ui(5.))
+                    .px(ui(4.))
+                    .py(ui(3.))
+                    .child(glyph("settings", 11., c.muted))
+                    .child(div().flex_1().min_w_0().truncate().child(
+                        if a.mode.provider().is_some() {
+                            cx.global::<Shared>().selected_name(a.mode)
+                        } else {
+                            "AI 助手设置".into()
+                        },
+                    ))
+                    .child(glyph("chevron-right", 10., c.muted))
+                    .on_click(cx.listener(|s, _, _, cx| s.assistant_settings(cx))),
+            );
             body = body.child(options);
         }
         if a.actions {
@@ -726,11 +835,13 @@ impl Workspace {
                         .child(fill())
                         .when(value, |d| d.child(glyph("check", 12., c.blue)))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            if label.starts_with("附字幕") {
-                                s.assistant.captions = !value
-                            } else {
-                                s.assistant.clicks = !value
-                            }
+                            s.assistant_prefs(cx, |p| {
+                                if label.starts_with("附字幕") {
+                                    p.captions = !value
+                                } else {
+                                    p.clicks = !value
+                                }
+                            });
                             cx.notify()
                         })),
                 );
@@ -738,6 +849,23 @@ impl Workspace {
             body = body.child(menu);
         }
         let running = a.job.is_some();
+        if !running && a.mode.provider().is_some() {
+            let mut shared = String::from("请求、时间线");
+            if a.captions {
+                shared.push_str("、字幕")
+            }
+            if a.clicks {
+                shared.push_str("、点击和自动焦点")
+            }
+            body = body.child(
+                div()
+                    .flex_none()
+                    .mx(ui(11.))
+                    .text_size(ui(10.))
+                    .text_color(rgb(c.muted))
+                    .child(format!("点击发送将{shared}交给 {}", a.mode.name())),
+            );
+        }
         body.child(
             card()
                 .m(ui(9.))
@@ -759,6 +887,7 @@ impl Workspace {
                 .child(
                     row()
                         .child(small("ai-plus", "plus", |s, _, _| {
+                            s.assistant.more = false;
                             s.assistant.actions = !s.assistant.actions;
                             s.assistant.options = false
                         }))
@@ -768,9 +897,23 @@ impl Workspace {
                                 .id("ai-mode")
                                 .cursor_pointer()
                                 .child(div().size(ui(5.)).rounded_full().bg(rgb(c.blue)))
-                                .child(a.mode.name())
+                                .child(
+                                    div().max_w(ui(130.)).truncate().child(
+                                        if cx
+                                            .global::<Shared>()
+                                            .options
+                                            .selected(a.mode)
+                                            .is_some_and(|m| !m.model.is_empty())
+                                        {
+                                            cx.global::<Shared>().selected_name(a.mode)
+                                        } else {
+                                            a.mode.name().into()
+                                        },
+                                    ),
+                                )
                                 .child(glyph("chevron-down", 9., c.muted))
                                 .on_click(cx.listener(|s, _, _, cx| {
+                                    s.assistant.more = false;
                                     s.assistant.options = !s.assistant.options;
                                     s.assistant.actions = false;
                                     cx.notify()

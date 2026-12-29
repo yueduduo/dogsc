@@ -330,7 +330,9 @@ fn check_session(conn: &RustConnection, root: u32) -> Fallible<()> {
 
     let folder = tempfile::tempdir()?;
     let project_dir = manifest::create_package(folder.path(), Some("暂停测试"))?;
-    let mut session = Session::start(Capture::default(), &project_dir, "整块屏幕")?;
+    let mut session = Session::start(Capture::default(), &project_dir, "整块屏幕")?
+        .with_desktop_style()
+        .show_pointer(false);
     for take in 1..=2 {
         assert!(session.running() && !session.paused());
         thread::sleep(Duration::from_millis(350));
@@ -352,6 +354,15 @@ fn check_session(conn: &RustConnection, root: u32) -> Fallible<()> {
         assert_eq!(session.marks(), take);
         assert_eq!(frozen, session.elapsed());
         let on_disk = Project::load(&project_dir)?;
+        assert_eq!(on_disk.cursor.asset_id, "system.hidden");
+        assert_eq!(
+            on_disk.cursor.hidden_style.as_deref(),
+            Some("system.automatic")
+        );
+        assert!(
+            !on_disk.sources[0].pointer.is_empty(),
+            "hiding the pointer preserves its editable track"
+        );
         assert_eq!(on_disk.sources.len(), take);
         assert_eq!(on_disk.zooms.len(), take);
         assert_eq!(on_disk.duration(), frozen);
@@ -588,6 +599,93 @@ fn camera_beauty_records_only_on_the_camera_stream() -> Fallible<()> {
     assert!(filtered[left + 1] > original[left + 1] + 5);
     for c in right..right + 3 {
         assert!(filtered[c].abs_diff(original[c]) < 6);
+    }
+    Ok(())
+}
+
+#[test]
+fn camera_preview_shares_the_encoder_input() -> Fallible<()> {
+    for camera_only in [true, false] {
+        let cfg = Capture {
+            camera_only,
+            camera: Some("synthetic".into()),
+            window: (!camera_only).then_some(1),
+            camera_mirror: true,
+            beauty: crate::studio::Beauty {
+                smoothing: 0.2,
+                whitening: 0.1,
+            },
+            ..Default::default()
+        };
+        let mut command = Command::new("timeout");
+        command.args([
+            "6",
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-copyts",
+            "-n",
+            "-filter_threads",
+            "1",
+        ]);
+        if !camera_only {
+            command.args([
+                "-f",
+                "rawvideo",
+                "-video_size",
+                "96x64",
+                "-pixel_format",
+                "bgr0",
+                "-framerate",
+                "12",
+                "-i",
+                "pipe:1",
+            ]);
+        }
+        command.args([
+            "-f",
+            "lavfi",
+            "-i",
+            if camera_only {
+                "color=red:size=192x108:rate=12:d=1,drawbox=x=0:y=0:w=96:h=108:color=blue:t=fill"
+            } else {
+                "color=red:size=192x144:rate=12:d=1,drawbox=x=0:y=0:w=96:h=144:color=blue:t=fill"
+            },
+            "-map",
+            "0:v:0",
+            "-f",
+            "null",
+            "-",
+        ]);
+        let frames = camera_preview::Frames::default();
+        let (fd, writer) = frames.connect(&cfg, &mut command)?;
+        let child = command.stdout(fd).stderr(Stdio::piped()).spawn()?;
+        drop(command);
+        let send = writer
+            .map(|mut writer| thread::spawn(move || writer.write_all(&vec![0; 96 * 64 * 4 * 12])));
+        let output = child.wait_with_output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if let Some(t) = send {
+            t.join().unwrap()?;
+        }
+        let end = Instant::now() + Duration::from_secs(1);
+        let frame = loop {
+            if let Some(frame) = frames.take() {
+                break frame;
+            }
+            assert!(Instant::now() < end, "missing BGRA camera frame");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(frame.len(), 320 * 180 * 4);
+        // Mirrored preview has red on the left and blue on the right.
+        assert!(frame[80 * 4 + 2] > 200 && frame[240 * 4] > 200);
+        assert_eq!(frame[3], if camera_only { 255 } else { 0 });
+        assert_eq!(frame[40 * 4 + 3], 255);
     }
     Ok(())
 }

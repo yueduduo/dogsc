@@ -1,4 +1,4 @@
-//! Live GTK localization. Only presentation properties change. The model,
+//! GPUI strings and live GTK localization. Only presentation properties change. The model,
 //! project names, editable content, device identifiers and filenames stay intact.
 use gtk::prelude::*;
 use std::{
@@ -288,7 +288,8 @@ fn discover() {
 }
 
 /// 0 follows the system, 1 forces Simplified Chinese, 2 forces English.
-pub fn apply(index: u32) {
+/// GPUI repaints views itself and never needs to discover GTK widgets.
+pub fn set_language(index: u32) {
     let english = match index {
         1 => false,
         2 => true,
@@ -297,6 +298,10 @@ pub fn apply(index: u32) {
             .is_some_and(|l| l.starts_with("zh")),
     };
     ENGLISH.store(english, Ordering::Relaxed);
+}
+
+pub fn apply(index: u32) {
+    set_language(index);
     refresh();
 }
 
@@ -331,6 +336,31 @@ pub fn install(index: u32) {
 
 // Linux-specific wording and shortcuts take precedence over Mac labels.
 const LINUX: &str = r#"
+关于 DogSC=About DogSC
+部分编辑器和录制条文字仍为简体中文。=Some editor and recorder labels are still in Simplified Chinese.
+点击文件夹名称可输入路径。留空可恢复默认位置或取消关联素材库。=Click the folder name to edit its path. Clear it to reset or unlink.
+请输入绝对路径=Enter an absolute path
+无法打开文件夹=Could not open folder
+项目目录需要写入权限=The projects folder must allow writing
+素材库目录需要读取权限=The library folder must allow reading
+无法保存素材库位置=Could not save the library location
+文件选择器不可用，请点击文件夹名称输入路径=File picker unavailable. Click the folder name to enter a path.
+选择…=Choose…
+更新记录=Release Notes
+上游版本信息，Linux 版需手动更新=Upstream releases. Update Linux builds manually.
+查看=View
+查看上游使用指南=Read the upstream guide
+录制编码=Recording Encoder
+个输入=inputs
+FFmpeg 缺少 x11grab=FFmpeg lacks x11grab
+FFmpeg 缺少 PulseAudio=FFmpeg lacks PulseAudio
+FFmpeg 缺少 V4L2=FFmpeg lacks V4L2
+请检查 FFmpeg、编码器与 setpriv=Check FFmpeg, the encoder and setpriv
+请使用 Xorg 会话并检查 X11 授权=Use an Xorg session with X11 access
+可用=Available
+不可用=Unavailable
+重新检查=Check Again
+检查本机录制接口和设备访问权限，不启动摄像头或麦克风。=Checks capture interfaces and permissions without activating your camera or microphone.
 导入 HTML 标题…=Import HTML Title…
 预览标题=Preview Title
 仅支持单个纯文本标题和 dogsc-params 数据。无法导入脚本、样式表或外部资源。=One plain-text title and dogsc-params only. Scripts, stylesheets and external resources are unsupported.

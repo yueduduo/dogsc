@@ -35,6 +35,7 @@ enum Tap {
     Edit,
     Keep,
     Theme,
+    Preferences,
     Repeat,
     Confirm,
     Quit,
@@ -116,7 +117,13 @@ impl Recorder {
                     }
                 } else {
                     self.options = match p {
-                        Page::Audio => capture::audio_sources().1,
+                        Page::Audio => {
+                            let mut devices = capture::audio_sources().1;
+                            if !devices.is_empty() {
+                                devices.insert(0, "default".to_owned());
+                            }
+                            devices
+                        }
                         _ => Self::cameras(),
                     };
                     self.show(p, w, cx);
@@ -126,7 +133,12 @@ impl Recorder {
                 let next = if self.prefs.mic.is_some() {
                     None
                 } else {
-                    let Some(device) = self.meter.preferred() else {
+                    let Some(device) = self
+                        .prefs
+                        .preferred_mic
+                        .clone()
+                        .or_else(|| self.meter.preferred())
+                    else {
                         return;
                     };
                     Some(device)
@@ -263,7 +275,19 @@ impl Recorder {
                 }
             }
             Tap::Keep => self.keep(w, cx),
-            Tap::Theme => self.dark = !self.dark,
+            Tap::Theme => {
+                self.dark = !self.dark;
+                let dark = self.dark;
+                cx.defer(move |cx| settings::set_dark(dark, cx));
+            }
+            Tap::Preferences => {
+                if self.page == Page::Menu {
+                    self.show(Page::Setup, w, cx);
+                }
+                if let Err(error) = settings::open(settings::Section::Overview, cx) {
+                    self.error(error, w, cx);
+                }
+            }
             Tap::Confirm => {
                 if let Some(r) = &mut self.review {
                     r.pause()
@@ -284,6 +308,7 @@ impl Recorder {
         let ctrl = key.modifiers.control;
         let tap = match (self.page, key.key.as_str()) {
             (_, "escape") => Tap::Close,
+            (Page::Setup | Page::Menu | Page::Quality, "," | "comma") if ctrl => Tap::Preferences,
             (Page::Tour(i), "enter" | "space" | "right") => Tap::Go(tour::page(i + 1)),
             (Page::Tour(i), "left") => Tap::Go(tour::page(i.saturating_sub(1))),
             (Page::Memo, "enter") if self.memo.marked.is_none() => Tap::Mark,
@@ -502,6 +527,7 @@ impl Recorder {
                     ("import", "导入视频", "Ctrl+I", Tap::Pick(Picker::Video)),
                     ("folder", "打开工程目录", "", Tap::Folder),
                     ("undo", "恢复中断的录制", "", Tap::Pick(Picker::Recover)),
+                    ("settings", "体验设置", "Ctrl+,", Tap::Preferences),
                     ("bolt", "新手引导", "F1", Tap::Go(Page::Tour(0))),
                     ("close", "退出 DogSC", "", Tap::Quit),
                 ] {
@@ -584,7 +610,11 @@ impl Recorder {
                         } else {
                             ""
                         },
-                        device.clone(),
+                        if self.page == Page::Audio && device == "default" {
+                            "系统默认输出".into()
+                        } else {
+                            device.clone()
+                        },
                         String::new(),
                         Tap::Device(i + 1),
                     ));
@@ -593,9 +623,10 @@ impl Recorder {
         }
         let quality = self.page == Page::Quality;
         let extra = if quality { self.quality_extra() } else { 0. };
+        let max_rows = if self.page == Page::Menu { 9 } else { 8 };
         let mut rows = stack()
             .id("options")
-            .max_h(self.viewport(34. * items.len().clamp(1, 8) as f32 + extra))
+            .max_h(self.viewport(34. * items.len().clamp(1, max_rows) as f32 + extra))
             .overflow_y_scroll()
             .when(quality, |v| v.child(self.capture_quality(cx)));
         for (index, (icon, label, hint, tap)) in items.into_iter().enumerate() {

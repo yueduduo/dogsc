@@ -19,10 +19,16 @@ mod layout;
 #[path = "Shell/EditorMonitorViewMode.rs"]
 mod monitor_mode;
 use layout::{ui, zoom, Layout};
+#[path = "Shell/EditorShortcutMap.rs"]
+mod bindings;
+#[path = "../App/AppWindowPlacement.rs"]
+mod placement;
 #[path = "Playback/GpuiPlayback.rs"]
 mod playback;
 #[path = "../Capture/GpuiRecorder.rs"]
 mod recorder;
+#[path = "../App/AppSettingsView.rs"]
+mod settings;
 #[path = "Timeline/GpuiTimeline.rs"]
 mod timeline;
 
@@ -117,6 +123,7 @@ struct Workspace {
     left: bool,
     right: bool,
     settings: bool,
+    experience: Option<WindowHandle<settings::SettingsView>>,
     status: String,
     shown: Option<(String, Instant)>,
     timeline: timeline::TimelineState,
@@ -175,6 +182,9 @@ pub fn run(path: Option<PathBuf>) -> ProjectResult<()> {
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(Ok(())));
     let saved = outcome.clone();
     Application::new().run(move |cx: &mut App| {
+        settings::load(cx);
+        bindings::load();
+        crate::localization::set_language(recorder::Settings::load().language);
         let dir = std::env::current_exe()
             .ok()
             .and_then(|path| Some(path.parent()?.join("../share/dogsc/Fonts")))
@@ -195,6 +205,7 @@ pub fn run(path: Option<PathBuf>) -> ProjectResult<()> {
             // A WM_DELETE callback may still hold GPUI's X11 client borrow.
             // Recheck after the event loop unwinds, including a recorder
             // switching windows during this update.
+            settings::window_closed(cx);
             if cx.windows().is_empty() {
                 cx.spawn(async move |cx| {
                     Timer::after(Duration::from_millis(1)).await;
@@ -267,6 +278,7 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
                     mode: Default::default(),
                     crop: None,
                     settings: false,
+                    experience: None,
                     status,
                     shown: None,
                     timeline: Default::default(),
@@ -289,6 +301,12 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
                     endpoint,
                     _lock: lock,
                 };
+                settings::configure(&mut view);
+                view.reload_asset_folder(cx);
+                cx.observe_window_appearance(window, |_, window, cx| {
+                    settings::appearance_changed(window.appearance(), cx)
+                })
+                .detach();
                 let weak = cx.weak_entity();
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |editor: &mut Workspace, cx| editor.may_close(cx))
@@ -338,6 +356,13 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
 }
 
 impl Workspace {
+    fn open_experience(&mut self, cx: &mut Context<Self>) {
+        self.settings = false;
+        if let Err(message) = settings::open(settings::Section::Overview, cx) {
+            self.status = message;
+        }
+        cx.notify()
+    }
     fn tab(&mut self, tab: Tab, selected: Option<usize>) {
         self.mode.wide = None;
         self.timeline.clear_selection();
@@ -532,7 +557,7 @@ impl Workspace {
                 }
             }
         }
-        self.status = "已应用 MCP 修改 · Ctrl+Z 撤销".into();
+        self.status = format!("已应用 MCP 修改 · {} 撤销", bindings::label("undo"));
         details["ok"] = json!(true);
         details["revision"] = json!(self.revision);
         details["outputDuration"] = json!(self.project.duration());
@@ -543,6 +568,10 @@ impl Workspace {
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+        if self.experience.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         if self.closing_export {
             if matches!(key, "escape" | "enter") {
                 self.closing_export = false;
@@ -552,6 +581,11 @@ impl Workspace {
             return;
         }
         if (mods.control || mods.platform) && self.prompt.is_none() {
+            if matches!(key, "," | "comma") {
+                self.open_experience(cx);
+                cx.stop_propagation();
+                return;
+            }
             let step = match key {
                 "=" | "+" | "plus" | "kp_add" => Some(1),
                 "-" | "minus" | "kp_subtract" => Some(-1),
@@ -582,6 +616,13 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let Some(mapped) = bindings::translate(ev) else {
+            cx.stop_propagation();
+            return;
+        };
+        let ev = &mapped;
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
         if self.monitor_key(ev) {
             cx.notify();
             return;
@@ -590,14 +631,18 @@ impl Workspace {
         match key {
             "escape" if self.settings => self.settings = false,
             "k" if ctrl => self.open_assistant(),
-            "/" | "slash" if ctrl => self.show_shortcuts(window),
+            "/" | "slash" if ctrl => {
+                if let Err(e) = settings::open(settings::Section::Shortcuts, cx) {
+                    self.status = e;
+                }
+            }
             "s" if ctrl => self.save(),
             "e" if ctrl => self.open_export(),
             "x" if mods.alt => self.begin_selected_export(),
             "z" if ctrl && !mods.shift => self.undo(),
             "z" | "y" if ctrl => self.redo(),
             _ => {
-                self.timeline_key(key, ctrl, mods.shift);
+                self.timeline_key(key, ctrl, mods.shift, cx);
             }
         }
         cx.notify();
@@ -656,6 +701,7 @@ impl Render for Workspace {
             root = root
                 .child(self.monitor(window, cx))
                 .child(self.transport(window, cx));
+            root = self.settings_backdrop(root);
             return if window.is_maximized() || window.is_fullscreen() {
                 root
             } else {
@@ -744,6 +790,6 @@ impl Render for Workspace {
                 self.closing_export = false;
             }
         }
-        root
+        self.settings_backdrop(root)
     }
 }

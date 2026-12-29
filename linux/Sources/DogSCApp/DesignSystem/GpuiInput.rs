@@ -108,93 +108,103 @@ impl Field {
     }
 }
 
-impl EntityInputHandler for Workspace {
-    fn text_for_range(
-        &mut self,
-        r: Range<usize>,
-        actual: &mut Option<Range<usize>>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<String> {
-        let r = self.field.range(r);
-        *actual = Some(self.field.utf16(&r));
-        Some(self.field.text[r].into())
-    }
-    fn selected_text_range(
-        &mut self,
-        _: bool,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: self.field.utf16(&self.field.selection),
-            reversed: false,
-        })
-    }
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.field.marked.as_ref().map(|r| self.field.utf16(r))
-    }
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.field.marked = None
-    }
-    fn replace_text_in_range(
-        &mut self,
-        r: Option<Range<usize>>,
-        text: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.field.insert(r, text);
-        cx.notify()
-    }
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        r: Option<Range<usize>>,
-        text: &str,
-        selection: Option<Range<usize>>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let updated = self.field.insert(r, text);
-        if !updated.is_empty() {
-            if let Some(sel) = selection {
-                let a = updated.start;
-                self.field.selection =
-                    a + byte(text, sel.start)..a + byte(text, sel.end.max(sel.start));
+macro_rules! implement_text_input {
+    ($view:ty) => {
+        impl EntityInputHandler for $view {
+            fn text_for_range(
+                &mut self,
+                r: Range<usize>,
+                actual: &mut Option<Range<usize>>,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<String> {
+                let r = self.field.range(r);
+                *actual = Some(self.field.utf16(&r));
+                Some(self.field.text[r].into())
             }
-            self.field.marked = Some(updated);
+            fn selected_text_range(
+                &mut self,
+                _: bool,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<UTF16Selection> {
+                Some(UTF16Selection {
+                    range: self.field.utf16(&self.field.selection),
+                    reversed: false,
+                })
+            }
+            fn marked_text_range(
+                &self,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<Range<usize>> {
+                self.field.marked.as_ref().map(|r| self.field.utf16(r))
+            }
+            fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+                self.field.marked = None
+            }
+            fn replace_text_in_range(
+                &mut self,
+                r: Option<Range<usize>>,
+                text: &str,
+                _: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                self.field.insert(r, text);
+                cx.notify()
+            }
+            fn replace_and_mark_text_in_range(
+                &mut self,
+                r: Option<Range<usize>>,
+                text: &str,
+                selection: Option<Range<usize>>,
+                _: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                let updated = self.field.insert(r, text);
+                if !updated.is_empty() {
+                    if let Some(sel) = selection {
+                        let a = updated.start;
+                        self.field.selection =
+                            a + byte(text, sel.start)..a + byte(text, sel.end.max(sel.start));
+                    }
+                    self.field.marked = Some(updated);
+                }
+                cx.notify()
+            }
+            fn bounds_for_range(
+                &mut self,
+                range: Range<usize>,
+                bounds: Bounds<Pixels>,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<Bounds<Pixels>> {
+                let layout = self.field.painted.borrow();
+                let Some(text) = layout.as_ref() else {
+                    return Some(bounds);
+                };
+                let r = self.field.range(range);
+                let origin = text.position_for_index(r.start).unwrap_or(bounds.origin);
+                let end = text.position_for_index(r.end).unwrap_or(origin);
+                Some(Bounds::new(
+                    origin,
+                    size((end.x - origin.x).max(px(1.)), text.line_height()),
+                ))
+            }
+            fn character_index_for_point(
+                &mut self,
+                point: Point<Pixels>,
+                _: &mut Window,
+                _: &mut Context<Self>,
+            ) -> Option<usize> {
+                let i = self.field.index_at(point);
+                Some(self.field.utf16(&(i..i)).start)
+            }
         }
-        cx.notify()
-    }
-    fn bounds_for_range(
-        &mut self,
-        range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let layout = self.field.painted.borrow();
-        let Some(text) = layout.as_ref() else {
-            return Some(bounds);
-        };
-        let r = self.field.range(range);
-        let origin = text.position_for_index(r.start).unwrap_or(bounds.origin);
-        let end = text.position_for_index(r.end).unwrap_or(origin);
-        Some(Bounds::new(
-            origin,
-            size((end.x - origin.x).max(px(1.)), text.line_height()),
-        ))
-    }
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
-        let i = self.field.index_at(point);
-        Some(self.field.utf16(&(i..i)).start)
-    }
+    };
 }
+implement_text_input!(Workspace);
+implement_text_input!(settings::SettingsView);
 
 impl Workspace {
     pub(super) fn prompt_text(
@@ -248,7 +258,6 @@ impl Workspace {
     }
     pub(super) fn input_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &ev.keystroke;
-        let ctrl = key.modifiers.control || key.modifiers.platform;
         let f = &mut self.field;
         match key.key.as_str() {
             "escape" | "enter" if f.inline.is_some() && f.marked.is_some() => return,
@@ -261,6 +270,18 @@ impl Workspace {
             }
             "enter" if self.prompt.is_some() => self.finish_prompt(true),
             "enter" => self.send_message(cx),
+            _ if !f.edit_key(key, cx) => return,
+            _ => {}
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+impl Field {
+    pub(super) fn edit_key(&mut self, key: &Keystroke, cx: &mut App) -> bool {
+        let ctrl = key.modifiers.control || key.modifiers.platform;
+        let f = self;
+        match key.key.as_str() {
             "a" if ctrl => f.selection = 0..f.text.len(),
             "c" | "x" if ctrl => {
                 if !f.selection.is_empty() {
@@ -299,15 +320,44 @@ impl Workspace {
                 }
                 f.insert(None, "");
             }
-            _ => return,
+            _ => return false,
         }
-        cx.stop_propagation();
-        cx.notify();
+        true
     }
+}
+impl Workspace {
     pub(super) fn field_view(&self, hint: &str, cx: &Context<Self>) -> AnyElement {
         let (field, active) = composer(&self.field, self.typing, self.prompt.as_ref());
         self.render_field("assistant-input", field, active, hint, cx)
     }
+}
+
+impl FieldOwner for Workspace {
+    fn input_field(&mut self) -> &mut Field {
+        &mut self.field
+    }
+    fn input_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+    fn input_dark(&self) -> bool {
+        self.dark
+    }
+    fn press_field(&mut self) {
+        self.typing = self.prompt.is_none();
+    }
+    fn blur_field(&mut self, cx: &mut Context<Self>) {
+        if self.typing {
+            self.typing = false;
+            cx.notify()
+        }
+    }
+}
+pub(super) trait FieldOwner: EntityInputHandler + Sized + 'static {
+    fn input_field(&mut self) -> &mut Field;
+    fn input_focus(&self) -> FocusHandle;
+    fn input_dark(&self) -> bool;
+    fn press_field(&mut self) {}
+    fn blur_field(&mut self, _: &mut Context<Self>) {}
     fn render_field(
         &self,
         id: &'static str,
@@ -316,16 +366,11 @@ impl Workspace {
         hint: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let c = palette(self.dark);
+        let c = palette(self.input_dark());
         let inline = f.inline.is_some();
         let mut line = div()
             .id(id)
-            .on_mouse_down_out(cx.listener(|s, _, _, cx| {
-                if s.typing {
-                    s.typing = false;
-                    cx.notify()
-                }
-            }))
+            .on_mouse_down_out(cx.listener(|s, _, _, cx| s.blur_field(cx)))
             .relative()
             .cursor_text()
             .w_full()
@@ -350,9 +395,9 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseDownEvent, window, cx| {
-                    s.typing = s.prompt.is_none();
-                    s.focus.focus(window);
-                    let f = &mut s.field;
+                    s.press_field();
+                    s.input_focus().focus(window);
+                    let f = s.input_field();
                     let i = f.index_at(ev.position);
                     f.marked = None;
                     if ev.click_count >= 2 {
@@ -371,7 +416,7 @@ impl Workspace {
                 }),
             )
             .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
-                let f = &mut s.field;
+                let f = s.input_field();
                 if ev.dragging() && f.anchor.is_some() {
                     f.select_to(f.index_at(ev.position));
                     cx.notify();
@@ -379,11 +424,11 @@ impl Workspace {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| s.field.anchor = None),
+                cx.listener(|s, _, _, _| s.input_field().anchor = None),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| s.field.anchor = None),
+                cx.listener(|s, _, _, _| s.input_field().anchor = None),
             );
         let mut text = if f.text.is_empty() {
             line = line.text_color(rgb(c.muted));
@@ -400,7 +445,14 @@ impl Workspace {
                 f.selection.clone(),
                 HighlightStyle {
                     background_color: Some(rgb(c.blue).into()),
-                    color: Some(rgb(if self.dark { 0x101522 } else { 0xffffff }).into()),
+                    color: Some(
+                        rgb(if self.input_dark() {
+                            0x101522
+                        } else {
+                            0xffffff
+                        })
+                        .into(),
+                    ),
                     ..Default::default()
                 },
             )]);
@@ -409,7 +461,7 @@ impl Workspace {
         let saved = f.painted.clone();
         let caret = f.selection.is_empty().then_some(f.selection.start);
         let view = cx.entity();
-        let focus = self.focus.clone();
+        let focus = self.input_focus();
         let height = ui(if inline { 11. } else { 15. });
         let scrolling = f.inline.clone();
         // Center the text element itself. TextLayout maps carets from the
@@ -459,6 +511,8 @@ impl Workspace {
         )
         .into_any_element()
     }
+}
+impl Workspace {
     pub(super) fn prompt_view(&self, cx: &Context<Self>) -> AnyElement {
         if let Some(index) = self.prompt.as_ref().and_then(|p| p.marker) {
             let Some(bounds) = self.timeline.marker_field_bounds(&self.project, index) else {

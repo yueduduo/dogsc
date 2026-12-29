@@ -4,13 +4,16 @@
 
 打开 [index.html](../../dist/reference/index.html) 后，可以用左右键前后逐帧检查、Shift 加左右键前后移 60 帧、空格播放或暂停。搜索框会同时匹配标题、描述、Linux 对照与时间。可在地址末尾添加 `#f31710` 定位助手结果卡。
 
-在[实拍页](../preview.html?compare=1#assistant)点击「对照演示帧」，可并排检查 10 组相关状态。点左侧视频可全屏，点帧号可跳回逐帧查看器。相关帧的时间取自画面轨显示时间戳。文件来自本地的 `dist/reference`，缺少视频仍能打开 Ubuntu 截图。两边的工程内容和演示镜头缩放不同，图标像素测量另见[原尺寸对照](../icons.html)。
+在[实拍页](../preview.html?compare=1#assistant)点击「对照演示帧」，可并排检查 13 组相关状态。设置概览、录制和 AI 三页默认放大到视频中的窗口边界，点「完整画面」可看原帧。点左侧视频可全屏，点帧号可跳回逐帧查看器。相关帧的时间取自画面轨显示时间戳。文件来自本地的 `dist/reference`，缺少视频仍能打开 Ubuntu 截图。两边的工程内容和演示镜头缩放不同，图标像素测量另见[原尺寸对照](../icons.html)。
 
 | 演示内容 | 高清帧号，从 0 起 |
 | --- | ---: |
 | [时间尺上的区间标记](../../dist/reference/index.html#f11964) | 11964 |
 | [选中标记名称](../../dist/reference/index.html#f12092) | 12092 |
+| [本机助手与版本](../../dist/reference/index.html#f14170) | 14170 |
 | [双语字幕预览](../../dist/reference/index.html#f19574) | 19574 |
+| [体验设置概览](../../dist/reference/index.html#f26582) | 26582 |
+| [录制偏好](../../dist/reference/index.html#f26612) | 26612 |
 | [助手本轮修改已应用](../../dist/reference/index.html#f31710) | 31710 |
 | [剪辑结果与波形全貌](../../dist/reference/index.html#f31830) | 31830 |
 | [继续输入剪辑要求](../../dist/reference/index.html#f34522) | 34522 |

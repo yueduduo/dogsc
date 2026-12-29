@@ -27,6 +27,7 @@ pub(super) struct InspectorState {
     subtitle_review: subtitles::SubtitleReview,
     external: bool,
     files: Vec<PathBuf>,
+    library_folder: library::SharedFolder,
     search: String,
     filter: usize,
     list: bool,

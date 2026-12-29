@@ -5,6 +5,8 @@ mod animation;
 mod audio;
 #[path = "CameraOverlay.rs"]
 mod camera;
+#[path = "../MediaEngine/AudioLoudnessAnalyzer.rs"]
+pub(crate) mod loudness;
 #[path = "PreparedVideoCache.rs"]
 pub(crate) mod prepared;
 #[path = "ExportSettings.rs"]
@@ -50,13 +52,11 @@ fn tracks<'a>(
     project: &Project,
     segment: &Segment,
     source: &'a Source,
+    calibration: loudness::Calibration,
 ) -> impl Iterator<Item = (&'a Path, f64)> {
-    let (system_volume, mic_volume) = segment.audio.levels(project);
+    let [embedded, system_volume, mic_volume] = calibration.gains(segment.audio.levels(project));
     [
-        (
-            source.has_audio.then_some(source.video.as_path()),
-            system_volume,
-        ),
+        (source.has_audio.then_some(source.video.as_path()), embedded),
         (source.system.as_deref(), system_volume),
         (source.mic.as_deref(), mic_volume),
     ]
@@ -85,6 +85,7 @@ impl Default for ExportOptions {
 }
 
 struct Graph<'a> {
+    calibrate: bool,
     canvas_size: (f64, f64),
     project: &'a Project,
     fps: u32,
@@ -189,6 +190,7 @@ impl<'a> Graph<'a> {
         zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
         Self {
             project,
+            calibrate: false,
             canvas_size,
             fps,
             width,
@@ -522,7 +524,12 @@ impl<'a> Graph<'a> {
     fn audio(&mut self, i: usize, segment: &Segment, samples: u64) -> Result<(), String> {
         let source = &self.project.sources[segment.source];
         let mut labels = Vec::new();
-        for (j, (path, volume)) in tracks(self.project, segment, source).enumerate() {
+        let calibration = if self.calibrate {
+            loudness::Calibration::analyze(source, self.cancel)
+        } else {
+            Default::default()
+        };
+        for (j, (path, volume)) in tracks(self.project, segment, source, calibration).enumerate() {
             let (input, lead) = self.input(segment, path)?;
             let chain = audio::prepare(input, lead, volume, segment.speed);
             let label = format!("[track{i}_{j}]");
@@ -808,10 +815,11 @@ fn render(
     let audio = mix_clips
         || pass.is_none()
             && project.segments.iter().any(|s| {
-                tracks(project, s, &project.sources[s.source])
+                tracks(project, s, &project.sources[s.source], Default::default())
                     .next()
                     .is_some()
             });
+    let calibrate = editor_preset && audio && loudness::enabled();
     if encoder.is_none() && !audio {
         if matches!(mode, Mode::Soundtrack) {
             return Ok(());
@@ -895,6 +903,7 @@ fn render(
         if background {
             graph.ffmpeg = ffmpeg(true);
         }
+        graph.calibrate = calibrate;
         let length = batch.end - batch.start;
         let lens_share = if encoder.is_some()
             && (project.scene.has_optics()

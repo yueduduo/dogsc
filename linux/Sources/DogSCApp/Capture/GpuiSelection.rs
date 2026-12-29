@@ -3,12 +3,15 @@
 use super::*;
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt, ImageFormat},
+    protocol::xproto::{AtomEnum, ConnectionExt, ImageFormat},
 };
 
 // GPUI falls back to server decorations when X11 has no compositor. Keep
 // the recorder frameless in both paths and let the WM move the grip.
 pub(super) fn initialize(w: &Window) {
+    set_above(w, true);
+}
+pub(super) fn set_above(w: &Window, above_windows: bool) {
     use x11rb::protocol::xproto::{ClientMessageEvent, EventMask, PropMode};
     use x11rb::wrapper::ConnectionExt as _;
     let Some(id) = xid(w) else { return };
@@ -28,7 +31,8 @@ pub(super) fn initialize(w: &Window) {
             .map(|reply| reply.check());
     }
     if let (Some(state), Some(above)) = (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_ABOVE")) {
-        let event = ClientMessageEvent::new(32, id, state, [1, above, 0, 1, 0]);
+        let event =
+            ClientMessageEvent::new(32, id, state, [u32::from(above_windows), above, 0, 1, 0]);
         let _ = conn
             .send_event(
                 false,
@@ -43,92 +47,48 @@ pub(super) fn initialize(w: &Window) {
 // Shape the actual X window as well as the GPUI cards. This leaves all
 // space between the strip and its detached controls visible and clickable.
 pub(super) fn shape(w: &Window, state: &Recorder, dims: Size<Pixels>) {
-    use x11rb::protocol::{
-        shape::{self, SK, SO},
-        xproto::{ClipOrdering, Rectangle},
-    };
-    let Some(id) = xid(w) else { return };
-    let Ok((conn, _)) = x11rb::connect(None) else {
-        return;
-    };
-    let scale = w.scale_factor();
     let width = f32::from(dims.width);
     let height = f32::from(dims.height) - if state.status.is_empty() { 0. } else { 54. };
-    let mut rects = Vec::new();
-    let mut card = |y: f32, cw: f32, ch: f32, radius: f32| {
-        // Snap the same edges GPUI paints. Rounding each length separately
-        // loses a row at some fractional scales, especially below a gap.
-        let (left, span) = pixel_span((width - cw) * 0.5, cw, scale);
-        let (top, h) = pixel_span(y, ch, scale);
-        let r = radius * scale;
-        if r == 0. {
-            rects.push(Rectangle {
-                x: left,
-                y: top,
-                width: span,
-                height: h,
-            });
-            return;
+    shape_cards(w, dims, |card| {
+        match state.page {
+            Page::Setup => {
+                card(0., 358., 56., 14.);
+                card(66., state.shortcut().2, 36., 13.);
+            }
+            Page::Mic | Page::Camera | Page::Audio | Page::Targets | Page::Menu | Page::Quality => {
+                card(0., 358., 56., 14.);
+                card(
+                    66.,
+                    if state.page == Page::Mic { 290. } else { 312. },
+                    height - 66.,
+                    14.,
+                );
+            }
+            Page::Memo => {
+                card(0., 300., 48., 14.);
+                card(56., 336., 120., 14.);
+            }
+            Page::Script if state.session.is_some() => {
+                card(0., 300., 48., 14.);
+                card(56., 390., height - 56., 14.);
+            }
+            Page::Area | Page::Freeze => card(0., width, height, 0.),
+            Page::Review => card(0., width, height, 18.),
+            _ => card(0., width, height, 14.),
         }
-        for n in 0..h {
-            let dy = (r - f32::from(n.min(h - 1 - n)) - 0.5).max(0.);
-            let inset = (r - (r * r - dy * dy).sqrt()).round() as u16;
-            rects.push(Rectangle {
-                x: left + inset as i16,
-                y: top + n as i16,
-                width: span.saturating_sub(2 * inset),
-                height: 1,
-            });
+        if !state.status.is_empty() {
+            card(height + 4., width, 50., 10.)
         }
-    };
-    match state.page {
-        Page::Setup => {
-            card(0., 358., 56., 14.);
-            card(66., state.shortcut().2, 36., 13.);
-        }
-        Page::Mic | Page::Camera | Page::Audio | Page::Targets | Page::Menu | Page::Quality => {
-            card(0., 358., 56., 14.);
-            card(
-                66.,
-                if state.page == Page::Mic { 290. } else { 312. },
-                height - 66.,
-                14.,
-            );
-        }
-        Page::Memo => {
-            card(0., 300., 48., 14.);
-            card(56., 336., 120., 14.);
-        }
-        Page::Script if state.session.is_some() => {
-            card(0., 300., 48., 14.);
-            card(56., 390., height - 56., 14.);
-        }
-        Page::Area | Page::Freeze => card(0., width, height, 0.),
-        Page::Review => card(0., width, height, 18.),
-        _ => card(0., width, height, 14.),
-    }
-    if !state.status.is_empty() {
-        card(height + 4., width, 50., 10.)
-    }
-    let _ = shape::rectangles(
-        &conn,
-        SO::SET,
-        SK::BOUNDING,
-        ClipOrdering::UNSORTED,
-        id,
-        0,
-        0,
-        &rects,
-    )
-    .map(|v| v.check());
+    });
 }
-
-fn pixel_span(start: f32, length: f32, scale: f32) -> (i16, u16) {
-    let first = (start * scale).round();
-    (
-        first as i16,
-        (((start + length) * scale).round() - first) as u16,
-    )
+#[cfg(test)]
+use super::super::placement::pixel_span;
+pub(super) fn shape_cards(
+    w: &Window,
+    dims: Size<Pixels>,
+    build: impl FnOnce(&mut dyn FnMut(f32, f32, f32, f32)),
+) {
+    placement::shape_cards(title(w), w, dims, build)
 }
 
 /// Round the window and its margin independently, as GPUI's X11 resize
@@ -157,65 +117,21 @@ pub(super) fn position(
     )
 }
 
-// gpui 0.2.2's X11Window::window_handle is unimplemented. Resolve the
-// single recorder window by its own PID and exact title, even if iconified.
-pub(super) fn xid(_: &Window) -> Option<u32> {
-    let (conn, screen) = x11rb::connect(None).ok()?;
-    let root = conn.setup().roots[screen].root;
-    let atom = |name: &[u8]| {
-        conn.intern_atom(false, name)
-            .ok()?
-            .reply()
-            .ok()
-            .map(|v| v.atom)
-    };
-    let proc = atom(b"_NET_WM_PID")?;
-    let list = conn
-        .get_property(
-            false,
-            root,
-            atom(b"_NET_CLIENT_LIST")?,
-            AtomEnum::WINDOW,
-            0,
-            65535,
-        )
-        .ok()?
-        .reply()
-        .ok()?;
-    let windows = list
-        .value32()
-        .into_iter()
-        .flatten()
-        .chain(conn.query_tree(root).ok()?.reply().ok()?.children);
-    let found = windows.into_iter().find(|&id| {
-        let own = conn
-            .get_property(false, id, proc, AtomEnum::CARDINAL, 0, 1)
-            .ok()
-            .and_then(|r| r.reply().ok())
-            .and_then(|r| r.value32()?.next());
-        own == Some(std::process::id())
-            && conn
-                .get_property(false, id, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 64)
-                .ok()
-                .and_then(|r| r.reply().ok())
-                .is_some_and(|r| r.value == "DogSC · 录制条".as_bytes())
-    });
-    found
+fn title(w: &Window) -> &'static str {
+    if w.window_handle()
+        .downcast::<super::camera_bubble::Bubble>()
+        .is_some()
+    {
+        "DogSC · 摄像头悬浮窗"
+    } else {
+        "DogSC · 录制条"
+    }
+}
+pub(super) fn xid(w: &Window) -> Option<u32> {
+    placement::xid(title(w))
 }
 pub(super) fn place(w: &Window, origin: Point<Pixels>) {
-    let Some(id) = xid(w) else { return };
-    let Ok((conn, _)) = x11rb::connect(None) else {
-        return;
-    };
-    let scale = |p: Pixels| (f32::from(p) * w.scale_factor()).round() as i32;
-    let _ = conn
-        .configure_window(
-            id,
-            &ConfigureWindowAux::new()
-                .x(scale(origin.x))
-                .y(scale(origin.y)),
-        )
-        .map(|c| c.check());
+    placement::place(title(w), w, origin)
 }
 pub(super) fn visible(w: &Window) -> Option<bool> {
     let id = xid(w)?;

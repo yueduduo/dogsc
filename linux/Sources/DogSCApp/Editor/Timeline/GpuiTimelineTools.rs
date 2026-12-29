@@ -16,10 +16,43 @@ pub(super) enum Menu {
 
 enum Row {
     Rule,
-    Item(String, &'static str, Option<Command>),
+    Item(String, String, Option<Command>),
+}
+
+impl Command {
+    fn binding(self) -> Option<&'static str> {
+        use Command as C;
+        Some(match self {
+            C::Tool(0) => "select",
+            C::Tool(1) => "blade",
+            C::Tool(2) => "hand",
+            C::Undo => "undo",
+            C::Redo => "redo",
+            C::Cut => "cut",
+            C::Copy => "copy",
+            C::Duplicate => "duplicate",
+            C::Paste => "paste",
+            C::Attributes => "attributes",
+            C::Delete | C::DeleteGroup | C::MarkerAction(marker_edit::Command::Remove(_)) => {
+                "remove"
+            }
+            C::Ripple(true) => "trim_before",
+            C::Ripple(false) => "trim_after",
+            C::Split => "split",
+            C::Assist => "assistant",
+            C::Snap => "snap",
+            C::Menu(Menu::Markers) | C::Mark => "marker",
+            C::Zoom(level) if level == -View::MAX_LEVEL => "fit",
+            _ => return None,
+        })
+    }
 }
 
 fn item(title: impl Into<String>, hint: &'static str, cmd: Command, enabled: bool) -> Row {
+    let hint = cmd
+        .binding()
+        .map(bindings::label)
+        .unwrap_or_else(|| hint.into());
     Row::Item(title.into(), hint, enabled.then_some(cmd))
 }
 
@@ -37,32 +70,40 @@ impl Workspace {
             {
                 item(
                     format!("删除所选 {} 个片段", group.len()),
-                    "D",
+                    "",
                     C::DeleteGroup,
                     group.can_delete(p, &t.locks),
                 )
             } else {
-                item(label, "D", C::Delete, enabled)
+                item(label, "", C::Delete, enabled)
             }
         };
         match menu {
             Menu::Markers => {
                 let mut rows = vec![
-                    Row::Item(format!("录制标记   {}", p.markers.len()), "", None),
+                    Row::Item(
+                        format!("录制标记   {}", p.markers.len()),
+                        String::new(),
+                        None,
+                    ),
                     item(
                         if markers::current(p, self.position).is_some() {
                             "删除录制标记"
                         } else {
                             "添加录制标记"
                         },
-                        "M",
+                        "",
                         C::Mark,
                         true,
                     ),
                     Row::Rule,
                 ];
                 if p.markers.is_empty() {
-                    rows.push(Row::Item("双击时间尺或按 M 添加标记".into(), "", None));
+                    rows.push(Row::Item(
+                        format!("双击时间尺或按 {} 添加标记", bindings::label("marker")),
+                        String::new(),
+                        None,
+                    ));
                 }
                 for (i, m) in p.markers.iter().enumerate() {
                     let b = m.end(p.duration());
@@ -134,7 +175,7 @@ impl Workspace {
                     ));
                 }
                 rows.push(Row::Rule);
-                rows.push(item("删除标记", "D", C::MarkerAction(M::Remove(i)), true));
+                rows.push(item("删除标记", "", C::MarkerAction(M::Remove(i)), true));
                 rows.push(item("清除所有标记", "", C::MarkerAction(M::Clear), true));
                 rows
             }
@@ -157,24 +198,24 @@ impl Workspace {
                         } else {
                             "复制片段"
                         },
-                        "Ctrl+C",
+                        "",
                         C::Copy,
                         true,
                     ),
                     item(
                         "制作副本",
-                        "Ctrl+D",
+                        "",
                         C::Duplicate,
                         edit && group.is_none_or(|s| !s.locked(&t.locks)),
                     ),
-                    item("粘贴片段", "Ctrl+V", C::Paste, t.clipboard.is_some()),
+                    item("粘贴片段", "", C::Paste, t.clipboard.is_some()),
                     item(
                         if copied {
                             "粘贴属性"
                         } else {
                             "粘贴属性（请先复制一个片段）"
                         },
-                        "Ctrl+Shift+V",
+                        "",
                         C::Attributes,
                         copied && edit,
                     ),
@@ -193,12 +234,12 @@ impl Workspace {
                         edit && main::has_audio(p, i) && !t.locks.contains(&Track::Sound),
                     ),
                     Row::Rule,
-                    item("在播放头处分割", "S", C::Split, inside),
+                    item("在播放头处分割", "", C::Split, inside),
                     Row::Rule,
                     item("片段速度", "›", C::Menu(Menu::Speed(i)), edit),
                     Row::Rule,
-                    item("波纹删除播放头之前", "Q", C::Ripple(true), inside),
-                    item("波纹删除播放头之后", "W", C::Ripple(false), inside),
+                    item("波纹删除播放头之前", "", C::Ripple(true), inside),
+                    item("波纹删除播放头之后", "", C::Ripple(false), inside),
                 ];
                 let mut gap = false;
                 for boundary in [i, i + 1] {
@@ -248,7 +289,11 @@ impl Workspace {
                     ));
                 }
                 rows.push(Row::Rule);
-                rows.push(Row::Item("按住 Ctrl 拖右端自由变速".into(), "", None));
+                rows.push(Row::Item(
+                    "按住 Ctrl 拖右端自由变速".into(),
+                    String::new(),
+                    None,
+                ));
                 rows
             }
             Menu::Item(lane, i) => {
@@ -273,18 +318,18 @@ impl Workspace {
                         } else {
                             "复制片段"
                         },
-                        "Ctrl+C",
+                        "",
                         C::Copy,
                         true,
                     ),
                     item(
                         "制作副本",
-                        "Ctrl+D",
+                        "",
                         C::Duplicate,
                         edit && group.is_none_or(|s| !s.locked(&t.locks)),
                     ),
-                    item("粘贴片段", "Ctrl+V", C::Paste, t.clipboard.is_some()),
-                    item("粘贴属性", "Ctrl+Shift+V", C::Attributes, copied && edit),
+                    item("粘贴片段", "", C::Paste, t.clipboard.is_some()),
+                    item("粘贴属性", "", C::Attributes, copied && edit),
                     Row::Rule,
                     deletion(
                         lane,
@@ -329,7 +374,7 @@ impl Workspace {
                     !t.locks.contains(&Track::Subtitle) && self.position + 0.02 < p.duration(),
                 ),
                 item("在播放头定格 2 秒", "", C::Freeze, edit),
-                item("添加标记", "M", C::Mark, true),
+                item("添加标记", "", C::Mark, true),
             ],
             Menu::Voice => vec![item(
                 "从播放头开始录制麦克风旁白",
@@ -337,40 +382,43 @@ impl Workspace {
                 C::Voice,
                 self.position < p.duration() && !t.locks.contains(&Track::Sound),
             )],
-            Menu::Keys => [
-                ("分割", "S"),
-                ("专注预览", "Ctrl+Shift+F"),
-                ("上一个或下一个切点", "↑ / ↓"),
-                ("前后移动 5 帧", "Shift+← / →"),
-                ("删除", "D"),
-                ("标记", "M"),
-                ("创建范围标记", "Alt 或 Shift+拖动标记"),
-                ("编辑标记名称", "双击标记"),
-                ("循环标记范围", "右键范围标记"),
-                ("时间线吸附", "N"),
-                ("删除前侧或后侧", "Q / W"),
-                ("剪切、复制、粘贴", "Ctrl+X / C / V"),
-                ("制作副本", "Ctrl+D"),
-                ("粘贴属性", "Ctrl+Shift+V"),
-                ("撤销、重做", "Ctrl+Z / Shift+Z"),
-                ("缩放时间线", "Ctrl+滚轮"),
-                ("缩放界面", "Ctrl++ 或 Ctrl+-"),
-                ("恢复界面比例", "Ctrl+0"),
-                ("调整轨高", "拖动左侧轨道分隔线"),
-                ("恢复轨高", "双击左侧轨道分隔线"),
-                ("拖动主片段排序", "Shift+拖动"),
-                ("拖动右端变速", "Ctrl+拖动"),
-                ("逐个增减选择", "Ctrl+点击"),
-                ("连续选择", "Shift+点击"),
-                ("框选片段", "拖动轨道空白处"),
-                ("成组移动", "拖动已多选的片段"),
-                ("选取主轨区间", "Shift+拖动时间尺"),
-                ("全选可编辑片段", "Ctrl+A"),
-                ("取消编辑", "Esc"),
-            ]
-            .into_iter()
-            .map(|(a, b)| Row::Item(a.into(), b, None))
-            .collect(),
+            Menu::Keys => {
+                let mut rows = vec![
+                    item("自定义快捷键…", "Ctrl+/", C::Shortcuts, true),
+                    Row::Rule,
+                ];
+                for entry in bindings::ENTRIES {
+                    rows.push(Row::Item(
+                        entry.title.into(),
+                        bindings::label(entry.id),
+                        None,
+                    ));
+                }
+                rows.push(Row::Rule);
+                rows.extend(
+                    [
+                        ("创建范围标记", "Alt 或 Shift+拖动标记"),
+                        ("编辑标记名称", "双击标记"),
+                        ("循环标记范围", "右键范围标记"),
+                        ("缩放时间线", "Ctrl+滚轮"),
+                        ("缩放界面", "Ctrl++ 或 Ctrl+-"),
+                        ("恢复界面比例", "Ctrl+0"),
+                        ("调整轨高", "拖动左侧轨道分隔线"),
+                        ("恢复轨高", "双击左侧轨道分隔线"),
+                        ("拖动主片段排序", "Shift+拖动"),
+                        ("拖动右端变速", "Ctrl+拖动"),
+                        ("逐个增减选择", "Ctrl+点击"),
+                        ("连续选择", "Shift+点击"),
+                        ("框选片段", "拖动轨道空白处"),
+                        ("成组移动", "拖动已多选的片段"),
+                        ("选取主轨区间", "Shift+拖动时间尺"),
+                        ("取消编辑", "Esc"),
+                    ]
+                    .into_iter()
+                    .map(|(a, b)| Row::Item(a.into(), b.into(), None)),
+                );
+                rows
+            }
             _ => Vec::new(),
         }
     }
@@ -433,7 +481,7 @@ impl Workspace {
                 .text_color(rgb(if enabled { p.text } else { p.muted }))
                 .when(!enabled, |b| b.opacity(0.7))
                 .child(label(name))
-                .child(label(hint.to_owned()).text_size(ui(10.)).opacity(0.8));
+                .child(label(hint).text_size(ui(10.)).opacity(0.8));
             if let Some(cmd) = cmd {
                 button = button
                     .cursor_pointer()
@@ -457,7 +505,7 @@ impl Workspace {
                                 e.tab(tab(lane), Some(i));
                             }
                         }
-                        e.timeline_command(cmd, target, position);
+                        e.timeline_command(cmd, target, position, cx);
                         cx.stop_propagation();
                         cx.notify();
                     }));
@@ -594,7 +642,13 @@ impl Workspace {
                 .justify_center()
                 .size(ui(22.))
                 .rounded(ui(6.))
-                .tooltip(controls::tooltip(hint, dark))
+                .tooltip(controls::tooltip(
+                    &cmd.binding().map_or_else(
+                        || hint.to_owned(),
+                        |id| format!("{hint} · {}", bindings::label(id)),
+                    ),
+                    dark,
+                ))
                 .when(active && !segmented, |b| b.bg(rgb(p.wash)))
                 .when(active && segmented, |b| {
                     b.bg(rgb(if dark { 0x505259 } else { 0xffffff }))
@@ -606,7 +660,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(p.well)))
                     .on_click(cx.listener(move |e, _, w, cx| {
-                        e.timeline_command(cmd, None, w.mouse_position());
+                        e.timeline_command(cmd, None, w.mouse_position(), cx);
                         cx.notify();
                     }));
             } else {
@@ -676,23 +730,23 @@ impl Workspace {
             .child(divider().mx(ui(2.75)))
             .child(button(
                 "edit-undo-symbolic",
-                "撤销 · Ctrl+Z",
+                "撤销",
                 C::Undo,
                 false,
                 !self.undo.is_empty(),
             ))
             .child(button(
                 "edit-redo-symbolic",
-                "重做 · Ctrl+Shift+Z",
+                "重做",
                 C::Redo,
                 false,
                 !self.redo.is_empty(),
             ))
             .child(divider())
-            .child(button("split", "分割 · S", C::Split, false, split))
+            .child(button("split", "分割", C::Split, false, split))
             .child(button(
                 "edit-copy-symbolic",
-                "复制片段 · Ctrl+C",
+                "复制片段",
                 C::Copy,
                 false,
                 true,
@@ -700,9 +754,9 @@ impl Workspace {
             .child(button(
                 "timeline-trash",
                 if t.multiple.as_ref().is_some_and(|s| s.len() > 1) {
-                    "删除所选片段 · D"
+                    "删除所选片段"
                 } else {
-                    "删除 · D"
+                    "删除"
                 },
                 C::Delete,
                 false,
@@ -711,7 +765,7 @@ impl Workspace {
             .child(
                 button(
                     "bookmark-new-symbolic",
-                    "录制标记 · 在播放头添加或移除 · M",
+                    "录制标记 · 在播放头添加或移除",
                     C::Menu(Menu::Markers),
                     markers::current(&self.project, self.position).is_some()
                         || matches!(t.menu, Some((Menu::Markers, _))),
@@ -796,15 +850,9 @@ impl Workspace {
                         )),
                 )
                 .child(
-                    button(
-                        "magnet",
-                        "吸附到片段、标记和播放头 · N",
-                        C::Snap,
-                        t.snap,
-                        true,
-                    )
-                    .ml(ui(4.))
-                    .mr(ui(1.5)),
+                    button("magnet", "吸附到片段、标记和播放头", C::Snap, t.snap, true)
+                        .ml(ui(4.))
+                        .mr(ui(1.5)),
                 )
                 .child(button(
                     "timeline-eye",
@@ -845,7 +893,7 @@ impl Workspace {
         )
         .child(button(
             "keyboard",
-            "快捷键",
+            "快捷键与操作指南 · Ctrl+/",
             C::Menu(Menu::Keys),
             false,
             true,

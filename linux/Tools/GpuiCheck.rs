@@ -17,6 +17,8 @@ use x11rb::{
 mod layout;
 #[path = "../Tests/DogSCAppTests/CaptureGpuiScaleProbe.rs"]
 mod recorder;
+#[path = "../Tests/DogSCAppTests/AppSettingsProbe.rs"]
+mod settings;
 fn sample(dir: &Path, motion: bool) -> PathBuf {
     let root = dogsc::manifest::create_package(
         dir,
@@ -118,6 +120,9 @@ struct Display {
 }
 impl Display {
     fn locate(pid: u32, scale: i16) -> Self {
+        Self::locate_except(pid, scale, None)
+    }
+    fn locate_except(pid: u32, scale: i16, except: Option<u32>) -> Self {
         let (conn, screen) = x11rb::connect(None).unwrap();
         let root = conn.setup().roots[screen].root;
         let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
@@ -131,6 +136,9 @@ impl Display {
                 .unwrap();
             if let Some(ids) = ids.value32() {
                 for win in ids {
+                    if Some(win) == except {
+                        continue;
+                    }
                     let Ok(owner) = conn
                         .get_property(false, win, prop, AtomEnum::CARDINAL, 0, 1)
                         .unwrap()
@@ -480,8 +488,11 @@ impl Display {
         );
     }
     fn pixels(&self) -> Pixbuf {
+        self.pixels_at(1170, 765)
+    }
+    fn pixels_at(&self, width: u16, height: u16) -> Pixbuf {
         let geom = self.conn.get_geometry(self.win).unwrap().reply().unwrap();
-        let (w, h) = (1170 * self.scale as u16, 765 * self.scale as u16);
+        let (w, h) = (width * self.scale as u16, height * self.scale as u16);
         assert_eq!((geom.width, geom.height), (w, h), "GPUI viewport size");
         let mut data = self
             .conn
@@ -506,7 +517,9 @@ impl Display {
         )
     }
     fn capture(&self, name: &str) -> Pixbuf {
-        let image = self.pixels();
+        self.save(self.pixels(), name)
+    }
+    fn save(&self, image: Pixbuf, name: &str) -> Pixbuf {
         let file =
             PathBuf::from(env::var_os("DOGSC_GPUI_OUT").unwrap()).join(format!("{name}.png"));
         image.savev(&file, "png", &[]).unwrap();
@@ -588,11 +601,18 @@ fn main() {
         display.check_pinyin(&project);
         return;
     }
+    if env::var("DOGSC_TEST_SETTINGS").as_deref() == Ok("1") {
+        if scale.fract() == 0. {
+            settings::run(&bin, scale as i16);
+        }
+        return;
+    }
     recorder::run(&bin, scale);
     if scale.fract() != 0. {
         return;
     }
     let scale = scale as i16;
+    settings::run(&bin, scale);
     for motion in [false, true] {
         let project = sample(tmp.path(), motion);
         let editor = Editor(Command::new(&bin).arg("gui").arg(&project).spawn().unwrap());

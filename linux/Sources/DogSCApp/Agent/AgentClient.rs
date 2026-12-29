@@ -19,6 +19,20 @@ pub(crate) enum Provider {
     Claude,
 }
 
+pub(crate) fn valid_model(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-:/".contains(&c))
+}
+pub(crate) fn valid_effort(s: &str) -> bool {
+    matches!(
+        s,
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"
+    )
+}
+
 impl Provider {
     pub fn label(self) -> &'static str {
         match self {
@@ -41,7 +55,12 @@ impl Provider {
             })
     }
 
-    fn configure(self, cmd: &mut Command) {
+    fn configure(self, cmd: &mut Command, model: &str, effort: &str) -> Result<()> {
+        if !model.is_empty() && !valid_model(model)
+            || !effort.is_empty() && (!valid_effort(effort) || model.is_empty())
+        {
+            return Err("请在 AI 助手设置中重新选择模型和思考强度。".into());
+        }
         match self {
             Self::Codex => {
                 cmd.args(["-a", "never"]);
@@ -77,8 +96,15 @@ impl Provider {
                     "mcp_servers={}",
                     "-c",
                     "web_search=\"disabled\"",
-                    "-",
                 ]);
+                if !model.is_empty() {
+                    cmd.arg("-c").arg(format!("model=\"{model}\""));
+                }
+                if !effort.is_empty() {
+                    cmd.arg("-c")
+                        .arg(format!("model_reasoning_effort=\"{effort}\""));
+                }
+                cmd.arg("-");
             }
             Self::Claude => {
                 cmd.args([
@@ -94,16 +120,32 @@ impl Provider {
                     "--disable-slash-commands",
                     "--no-session-persistence",
                 ]);
+                if !model.is_empty() {
+                    cmd.args(["--model", model]);
+                }
+                if !effort.is_empty() {
+                    cmd.args(["--effort", effort]);
+                }
             }
         }
+        Ok(())
     }
 
     pub fn generate(self, request: &str, cancel: &AtomicBool) -> Result<String> {
+        self.generate_with(request, cancel, "", "")
+    }
+    pub fn generate_with(
+        self,
+        request: &str,
+        cancel: &AtomicBool,
+        model: &str,
+        effort: &str,
+    ) -> Result<String> {
         let exe = self
             .executable()
             .ok_or_else(|| format!("找不到 {}，请检查 PATH", self.label()))?;
         let mut cmd = Command::new(exe);
-        self.configure(&mut cmd);
+        self.configure(&mut cmd, model, effort)?;
         run(&mut cmd, request, cancel)
     }
 }
@@ -209,12 +251,48 @@ mod tests {
             ),
         ] {
             let mut cmd = Command::new("test");
-            provider.configure(&mut cmd);
+            provider.configure(&mut cmd, "", "").unwrap();
             let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
             for flag in required {
                 assert!(args.contains(flag));
             }
             assert!(!args.contains(&"--enable"));
+        }
+    }
+
+    #[test]
+    fn configured_models_and_efforts_keep_the_tools_disabled() {
+        for (provider, model) in [(Provider::Codex, "test-a"), (Provider::Claude, "sonnet")] {
+            let mut cmd = Command::new("not-executed");
+            provider.configure(&mut cmd, model, "high").unwrap();
+            let args = cmd
+                .get_args()
+                .map(|s| s.to_str().unwrap())
+                .collect::<Vec<_>>();
+            match provider {
+                Provider::Codex => {
+                    assert_eq!(args.last(), Some(&"-"));
+                    assert!(args.contains(&"model=\"test-a\""));
+                    assert!(args.contains(&"model_reasoning_effort=\"high\""));
+                    assert!(args.contains(&"mcp_servers={}") && args.contains(&"read-only"));
+                }
+                Provider::Claude => {
+                    assert!(args.windows(2).any(|a| a == ["--model", "sonnet"]));
+                    assert!(args.windows(2).any(|a| a == ["--effort", "high"]));
+                    assert!(args.windows(2).any(|a| a == ["--tools", ""]));
+                }
+            }
+            for (bad, level) in [
+                ("--allowedTools", ""),
+                ("ok\nkey=bad", ""),
+                ("a\"b", ""),
+                ("x", "high;run"),
+                ("", "low"),
+            ] {
+                let mut cmd = Command::new("not-executed");
+                assert!(provider.configure(&mut cmd, bad, level).is_err());
+                assert_eq!(cmd.get_args().count(), 0);
+            }
         }
     }
 

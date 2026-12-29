@@ -5,6 +5,8 @@ mod monitor;
 #[path = "NativeScreenRecording.rs"]
 mod native;
 pub use native::{CaptureCodec, CaptureEncoding, CaptureResolution};
+#[path = "RecordingCameraPreview.rs"]
+mod camera_preview;
 #[path = "WindowCapture.rs"]
 mod window;
 pub(crate) use monitor::microphone_level;
@@ -460,6 +462,7 @@ fn command(
 
 pub struct Recorder {
     pub clicks: Vec<Click>,
+    preview: Option<camera_preview::Frames>,
     child: Child,
     monitor: monitor::Monitor,
     pointer: Option<Pointer>,
@@ -472,7 +475,17 @@ pub struct Recorder {
 
 impl Recorder {
     /// Call on a long-lived thread (normally the UI or CLI main thread).
-    pub fn start(mut config: Capture, root: &Path) -> Result<Self, String> {
+    pub fn start(config: Capture, root: &Path) -> Result<Self, String> {
+        Self::start_with_preview(config, root, false)
+    }
+    pub(crate) fn camera_frame(&self) -> Option<Vec<u8>> {
+        self.preview.as_ref()?.take()
+    }
+    pub(crate) fn start_with_preview(
+        mut config: Capture,
+        root: &Path,
+        camera_preview: bool,
+    ) -> Result<Self, String> {
         let rect = validate(&config)?;
         resolve_audio(&mut config)?;
         let window = config
@@ -491,14 +504,6 @@ impl Recorder {
                 return Err("HEVC 录制宽高至少需要 16 像素，请扩大选区或改用 H.264。".into());
             }
         }
-        // Keep stdin available for FFmpeg's interactive quit. The child
-        // writes no stdout, so fd 1 can instead carry the raw-video reader.
-        let (reader, writer) = if window.is_some() {
-            let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
-            (Stdio::from(reader), Some(writer))
-        } else {
-            (Stdio::null(), None)
-        };
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let log = root.join("recovery/ffmpeg.log");
         let stderr = File::create_new(&log).map_err(|e| e.to_string())?;
@@ -516,6 +521,22 @@ impl Recorder {
             None
         };
         let (mut cmd, outputs) = command(&config, &root.join("media"), rect, epoch)?;
+        // Only isolated captures exclude the floating preview from the master.
+        let preview =
+            (camera_preview && config.camera.is_some() && (config.camera_only || window.is_some()))
+                .then(camera_preview::Frames::default);
+        let (reader, writer): (Stdio, Option<Box<dyn Write + Send>>) =
+            if let Some(frames) = &preview {
+                let (fd, writer) = frames
+                    .connect(&config, &mut cmd)
+                    .map_err(|e| e.to_string())?;
+                (fd, writer.map(|out| Box::new(out) as Box<dyn Write + Send>))
+            } else if window.is_some() {
+                let (reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
+                (Stdio::from(reader), Some(Box::new(writer)))
+            } else {
+                (Stdio::null(), None)
+            };
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(reader)
@@ -531,6 +552,7 @@ impl Recorder {
                 })?;
         Ok(Self {
             clicks: vec![],
+            preview,
             child,
             monitor,
             pointer,

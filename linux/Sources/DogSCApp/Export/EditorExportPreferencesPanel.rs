@@ -32,6 +32,19 @@ impl Workspace {
             .child(
                 row(4.)
                     .id("export-defaults")
+                    .tooltip(controls::tooltip(
+                        &format!(
+                            "{} · {} fps · {} · {}",
+                            HEIGHTS
+                                .iter()
+                                .find(|v| v.0 == draft.baseline.resolution)
+                                .map_or("原始", |v| v.1),
+                            draft.baseline.frame_rate,
+                            if draft.baseline.hevc { "HEVC" } else { "H.264" },
+                            QUALITY[quality(draft.baseline.crf)].1
+                        ),
+                        self.dark,
+                    ))
                     .px(ui(7.))
                     .h(ui(26.))
                     .opacity(if is_default { 0.45 } else { 1. })
@@ -56,7 +69,7 @@ impl Workspace {
             );
         while let Ok((slot, frame)) = draft.frames.try_recv() {
             if let Some(previous) = self.export.tiles[slot].replace(frame) {
-                let _ = window.drop_image(previous);
+                release_image(window, previous);
             }
         }
         let mut filmstrip = row(0.)
@@ -109,7 +122,20 @@ impl Workspace {
                     .child(txt(prep.status(duration), 11.5, c.muted)),
             )
             .child(div().flex_1())
-            .child(txt("所有项目共用", 11., c.muted))
+            .child(if enabled && !changed && prep.storage_paused() {
+                txt("缓存设置", 11.5, c.blue)
+                    .id("open-cache-settings")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Err(message) = settings::open(settings::Section::Editor, cx) {
+                            s.status = message;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                txt("所有项目共用", 11., c.muted).into_any_element()
+            })
             .child(
                 toggle(enabled, c)
                     .id("prepare-when-idle")
@@ -153,6 +179,10 @@ impl Workspace {
         } else if settings.can_remember() {
             row(6.)
                 .id("remember-video-settings")
+                .tooltip(controls::tooltip(
+                    "仅用于以后新录制的项目，其他已有项目保持原设置。",
+                    self.dark,
+                ))
                 .cursor_pointer()
                 .child(toggle(draft.remember, c))
                 .child(txt("设为新项目默认", 12.5, c.text))

@@ -95,6 +95,7 @@ impl Stream {
 
 #[derive(Default)]
 pub struct Preview {
+    loudness: crate::export::loudness::Monitor,
     pub(super) streams: Vec<Stream>,
     source: Option<(PathBuf, bool)>,
     pub(super) pending: Option<(f64, f64, f64)>,
@@ -131,7 +132,9 @@ impl Preview {
                 }
             }
             self.source = Some(key);
+            self.loudness = Default::default();
         }
+        self.loudness.update(source);
         self.volume(project, index, volume);
         let end = clip.start + clip.duration;
         let start = if timestamp >= end {
@@ -145,13 +148,22 @@ impl Preview {
         self.advance()
     }
 
+    pub(crate) fn update_loudness(&mut self, project: &Project, index: usize) -> bool {
+        self.loudness
+            .update(&project.sources[project.segments[index].source])
+    }
+
     pub(crate) fn volume(&self, project: &Project, index: usize, volume: f64) {
-        let (system, mic) = project.segments[index].audio.levels(project);
+        let [main, system, mic] = self
+            .loudness
+            .current
+            .gains(project.segments[index].audio.levels(project));
         for stream in &self.streams {
-            let gain = if stream.role == Role::Mic {
-                mic
-            } else {
-                system
+            let gain = match stream.role {
+                Role::Mic => mic,
+                Role::System => system,
+                Role::Main => main,
+                Role::Camera => 0.,
             };
             stream.player.set_property("volume", gain * volume);
         }

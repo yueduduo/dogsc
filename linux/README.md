@@ -2,7 +2,7 @@
 
 这是 [DogSC](https://github.com/laogou717/dogsc) 的 `ubuntu20` 分支。上游基线为 `v0.4.3`（`f57b469`）。原版 [Swift 工程](../Package.swift) 和资源保留在仓库根目录。Linux 客户端使用 Rust、GPUI 0.2.2、GStreamer 和 FFmpeg。录制条、剪辑台、助手和导出面板都由 GPUI 绘制。详见[功能对照和测试边界](PARITY.md)。
 
-打开 [22 组高清窗口实拍](docs/preview.html) 查看助手、单段裁切、专注预览和导出设置。点击图片可按原始像素查看。本机备有高清画面轨时，10 组实拍可点「对照演示帧」，例如[助手](docs/preview.html?compare=1#assistant)、[行内标记](docs/preview.html?compare=1#rename)和[导出](docs/preview.html?compare=1#export)。
+打开 [33 组高清窗口实拍](docs/preview.html) 查看助手、单段裁切、专注预览和导出设置。点击图片可按原始像素查看。本机备有高清画面轨时，13 组实拍可点「对照演示帧」，例如[体验设置](docs/preview.html?compare=1#experience)、[助手](docs/preview.html?compare=1#assistant)、[行内标记](docs/preview.html?compare=1#rename)和[导出](docs/preview.html?compare=1#export)。
 
 在浏览器打开仓库里的[剪辑台对照页](docs/compare.html)，拖动分界线即可对照 macOS 和 Ubuntu 的窗口。两端素材不同，布局和时间标尺采用同一逻辑尺寸。还可以[放大对比 59 个图标](docs/icons.html)、[查看视频分镜和逐帧索引](docs/video/README.md)。
 
@@ -34,10 +34,10 @@ dogsc
 ```
 
 - 录制条可以选择屏幕、单个窗口、自选区域、外部视频设备或相机。设备模式要求系统提供 V4L2 视频输入。Wayland 用户需要在登录界面选择 Ubuntu on Xorg。
-- 在录制条的[文件与画质](docs/images/quality.png)中选择录制编码、分辨率上限、30 或 60 帧、倒计时和工程目录。默认使用 H.264 和原始分辨率。HEVC 与 ProRes 422 会先检查编码器。麦克风、系统声音和摄像头可单独选择。开启麦克风后，设备面板会显示实时波形，录制条的四根音量柱显示输入电平。默认工程目录是系统视频目录下的 `DogSC/项目`。
+- 在录制条的[文件与画质](docs/images/quality.png)中选择录制编码、分辨率上限、30 或 60 帧、倒计时和工程目录。全新配置默认使用 H.264、原始分辨率、60 帧和关闭倒计时。HEVC 与 ProRes 422 会先检查编码器。麦克风、系统声音和摄像头可单独选择。开启麦克风后，设备面板会显示实时波形，录制条的四根音量柱显示输入电平。默认工程目录是系统视频目录下的 `DogSC/项目`。
 - Ctrl+R 启动录制。Ctrl+Alt+M 留标记，Ctrl+Alt+S 结束。在控制条上也能暂停、继续。窗口模式用 XComposite 隔离画面。整屏和区域模式会录入范围内的可见内容。系统声音来自 PulseAudio 的输出监听源。
 - 剪辑台用空格播放和暂停，左右方向键逐帧检查，按住 Shift 一次移动 5 帧，上下方向键跳到上一处或下一处剪接点。S 分割，Q / W 修剪，D 删除，Ctrl+Z 撤销。成功应用的修改会自动写入工程，也可以用 Ctrl+S 手动保存，Ctrl+E 导出，Alt+X 导出选中片段。
-- 暂停时悬停时间线可查看画面，播放头保持原位。Ctrl+C 复制，Ctrl+V 粘贴片段，Ctrl+Shift+V 只粘贴同类片段的可用属性。主轨粘贴属性会保留片段已有裁切。Ctrl+/ 打开快捷键列表。
+- 在体验设置中开启「悬停扫视」后，暂停时悬停时间线可查看画面，播放头保持原位。Ctrl+C 复制，Ctrl+V 粘贴片段，Ctrl+Shift+V 只粘贴同类片段的可用属性。主轨粘贴属性会保留片段已有裁切。Ctrl+/ 打开快捷键列表。
 - 按住 Ctrl 逐个选取片段，按住 Shift 连选，或从轨道空白处框选。Ctrl+A 选择可编辑的可见片段。多选后可复制、剪切、制作副本、移动和删除。主轨多段粘贴按原顺序紧排，跨轨复制保留相对时间。Ctrl+Z 一次撤销整组修改。剪贴板限当前工程会话。
 - 时间线底部全览条的两端可以拖动缩放，中段可以平移。双击恢复全览。右侧时间线滑块最多放大 4096 倍。这项缩放独立于编辑器界面的缩放。
 - 悬停最近项目可静音预览原片。素材卡片上可横移浏览视频，拖动两端手柄选择插入范围。按住 Alt 微调，双击恢复完整片段。
@@ -46,9 +46,20 @@ dogsc
 - 双击时间尺或按 M 添加标记。按住 Shift 拖出[区间](docs/preview.html#markers)，拖动两端改变范围。双击标记可[行内改名](docs/preview.html#rename)，右键可循环播放或单独预渲染。重复使用同一段素材时，标记会跟随每次出现的位置，改名和删除会联动。
 - 选择[主轨插入素材](docs/preview.html#insert)，可单独调整录屏外框、圆角、边框和阴影。字幕面板有[对齐语音](docs/preview.html#align)与[导入预览](docs/preview.html#srt)。点击条目可以检查修改位置，再整体应用或取消。
 - 在顶部[导出偏好](docs/preview.html#prefs)中选择原始、1080p、1440p 或 4K，帧率 30 或 60，编码 H.264 或 HEVC，画质可选三档。参数随工程保存。「设为新项目默认」会单独写入 `~/.config/dogsc/export-defaults.json`。
-- 启用[后台准备](docs/preview.html#prepared)后，至少 10 秒的视频可分段预渲染。视频片段缓存在 XDG 缓存目录下的 `dogsc/PreparedVideo`，总量上限 32 GB。剩余空间不足 8 GiB 时会走普通导出。音频按本次设置重新生成。
+- 启用[后台准备](docs/preview.html#prepared)后，至少 10 秒的视频可分段预渲染。视频片段缓存在 XDG 缓存目录下的 `dogsc/PreparedVideo`，默认上限 32 GB，可在[导出缓存](docs/preview.html#cache)中调整或清理其他项目的缓存。剩余空间不足 8 GiB 时会走普通导出。音频按本次设置重新生成。
 - Ctrl+K 在左侧打开剪辑助手。输入「帮我智能剪辑这个项目」可按已有字幕检查独立语气词和相邻重复录制，再按点击记录生成运镜。可[展开操作记录](docs/preview.html#workflow)逐条跳转，确认后应用并预览，或整轮撤销。没有字幕时可选择本机 whisper.cpp 模型转写。主动调用外部 CLI 前请检查将发送的上下文及服务商的数据处理方式。录制、编辑和导出都不需要模型账号。
 - 只分享导出的成片。工程内保留原始素材、指针轨迹和音频，遮罩、静音和裁切均可撤销。
+
+## 体验设置
+
+剪辑台和录制条共用一个[设置窗口](docs/preview.html#experience)。按 `Ctrl+,` 打开，按 Esc 从详情返回概览，再按一次关闭。也可在编辑器顶栏的快捷菜单中选择「体验设置…」。修改后自动保存。
+
+- [通用](docs/preview.html#general)可更改界面语言、选择浅色或深色、设置工程目录、关联素材库。素材库仅读取选定文件夹的第一层，手动导入的素材保留在项目内。
+- [录制](docs/preview.html#recording)设置下一次录制的帧率、倒计时、声音、相机预览和结束后的去向。窗口录制与仅相机模式可以打开摄像头悬浮窗，整屏和区域模式下自动收起。
+- [编辑与导出](docs/preview.html#editSettings)可选择预览画质、时间线吸附、悬停扫视、导出目录与提示音。打开「声音响度自适应」后，录制音轨按 −16 LUFS 目标进行调整。初次后台分析完成前以原音量试听，另加的音效和配乐使用自定音量。
+- 在剪辑台按 `Ctrl+/` 打开[快捷键](docs/preview.html#keys)。搜索命令，点击右侧键位后按新组合，按 Esc 取消。32 个操作可改键，录制时的全局组合键和系统保留键固定。
+- [AI](docs/preview.html#aiSettings)可指定剪辑方式、模型和请求内容。MCP 配置由用户复制给外部工具。复制配置不会写入其他应用，也不会发出 AI 请求。
+- [权限](docs/preview.html#permissions)检查本机录制接口与设备。检查不会启动摄像头或麦克风。[关于](docs/preview.html#about)提供上游发布记录和使用指南。
 
 ## 调整剪辑台
 
@@ -115,6 +126,8 @@ dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' cargo test --locked -
 ```
 
 GPUI 验收在独立的 Xvfb 和窗口管理器中打开真实客户端，在 1、1.25、1.5 和 2 倍显示缩放下拖选并录制 320 × 240 像素，检查回看画面。在 1 倍和 2 倍下核对窗口最小尺寸，并测试收起面板、专注预览、原片裁切、按片段应用与撤销。另有面板快速拖动、键盘缩放、提示框黑边、深浅菜单和助手的应用及撤销测试。2 倍截图测量 59 个图标的笔画尺寸、中心和轮廓，要求宽高和中心均无偏差，轮廓相似度至少为 0.95。截图位于 `dist/gpui/`。其他测试使用私有 PulseAudio 设备和合成素材。像素测试使用 Clang 编译上游 C 实现，逐字节核对 Rust 结果。安装包测试会解包运行，包括录屏、导出、解码、打开剪辑台和实时 MCP 连接。
+
+只测试体验设置可执行 `DOGSC_TEST_SETTINGS=1 DOGSC_SCALES="1 2" ./Tools/check-gpui.sh`。测试依次打开七个详情页，检查窗口相对剪辑台的位置、边角颜色、滚动、主题和紧凑布局，再重新启动程序，核对已保存的开关。
 
 如已安装 IBus、ibus-pinyin 和简体中文语言环境，可用 `DOGSC_TEST_PINYIN=1 ./Tools/check-gpui.sh` 运行中文输入专项测试。此测试在单独的 Xvfb、D-Bus 和临时用户目录启动 IBus，输入 `nihao` 后按空格和回车，并重新读取工程名「你好」。测试关闭了候选面板，不检查候选窗的排版。
 

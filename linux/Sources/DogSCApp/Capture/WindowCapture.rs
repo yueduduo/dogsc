@@ -3,7 +3,7 @@
 //! fallback to reading the root window.
 use super::{display, Fallible, Rect};
 use std::{
-    io::{ErrorKind, PipeWriter, Write},
+    io::{ErrorKind, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -130,7 +130,7 @@ impl Window {
         Ok(true)
     }
 
-    fn frame(&self, output: &mut PipeWriter) -> Fallible<()> {
+    fn frame(&self, output: &mut impl Write) -> Fallible<()> {
         let (width, height) = self.size;
         let border = i16::try_from(self.border)?;
         let pixels = self.conn.get_image(
@@ -174,7 +174,7 @@ impl Window {
         Ok(())
     }
 
-    pub(super) fn stream(mut self, mut output: PipeWriter, fps: u32) -> Worker {
+    pub(super) fn stream(mut self, mut output: impl Write + Send + 'static, fps: u32) -> Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = thread::spawn(move || -> Fallible<()> {

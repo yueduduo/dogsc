@@ -3,6 +3,8 @@ use super::*;
 use crate::editor::scene::{presets_root, Preset};
 use std::{cell::RefCell, collections::HashMap};
 
+#[path = "DogArtwork.rs"]
+mod artwork;
 #[path = "../Editor/Library/GpuiRecentProjects.rs"]
 mod recent;
 
@@ -107,6 +109,12 @@ fn raster(name: &str, dimensions: GlyphSize, color: u32, selected: bool) -> Arc<
     let side = dimensions.pixels;
     let size = f64::from(dimensions.half_points) / 2.;
     let scale = f64::from(side) / size;
+    if name == "dog-mark" && size > 25. {
+        return Arc::new(RenderImage::new(vec![image::Frame::new(artwork::large(
+            side,
+            size > 40.,
+        ))]));
+    }
     let mut frame = image::RgbaImage::new(side, side);
     let mut paint = |ink: u32, iris: bool| {
         let mut mask = cairo::ImageSurface::create(cairo::Format::A8, side as i32, side as i32)
@@ -115,7 +123,7 @@ fn raster(name: &str, dimensions: GlyphSize, color: u32, selected: bool) -> Arc<
             let cr = cairo::Context::new(&mask).expect("create icon context");
             cr.scale(scale, scale);
             if name == "dog-mark" {
-                draw_mark(&cr, size, iris);
+                artwork::small(&cr, size, iris);
             } else {
                 // Preserve the original half-device-pixel phase in the atlas.
                 let (dx, dy) = atlas_offset(name, size as i32);
@@ -228,43 +236,6 @@ pub(super) fn tooltip(
         })
         .into()
     }
-}
-
-// Negative-space silhouette from DogMark.swift, in the original design units.
-fn draw_mark(cr: &cairo::Context, size: f64, iris: bool) {
-    cr.scale(size / 912., size / 912.);
-    cr.translate(-56., -44.);
-    if iris {
-        cr.arc(550., 463., 42., 0., std::f64::consts::TAU);
-        let _ = cr.fill();
-        return;
-    }
-    cr.move_to(146., 246.);
-    cr.curve_to(146., 163., 181., 130., 260., 130.);
-    cr.line_to(477., 130.);
-    cr.curve_to(718., 130., 879., 275., 879., 498.);
-    cr.curve_to(879., 723., 717., 870., 477., 870.);
-    cr.line_to(260., 870.);
-    cr.curve_to(181., 870., 146., 837., 146., 754.);
-    cr.close_path();
-    cr.move_to(351., 403.);
-    cr.curve_to(329., 331., 331., 277., 342., 248.);
-    cr.curve_to(347., 234., 356., 230., 370., 237.);
-    cr.curve_to(410., 257., 466., 313., 489., 356.);
-    cr.curve_to(541., 361., 573., 378., 609., 437.);
-    cr.curve_to(615., 448., 625., 454., 638., 457.);
-    cr.line_to(718., 469.);
-    cr.curve_to(741., 473., 749., 485., 744., 505.);
-    cr.curve_to(723., 588., 672., 618., 595., 618.);
-    cr.line_to(552., 618.);
-    cr.curve_to(549., 675., 572., 719., 620., 750.);
-    cr.curve_to(516., 796., 244., 819., 146., 742.);
-    cr.curve_to(256., 708., 274., 610., 294., 536.);
-    cr.curve_to(279., 552., 263., 563., 245., 569.);
-    cr.curve_to(293., 509., 289., 462., 351., 403.);
-    cr.close_path();
-    cr.set_fill_rule(cairo::FillRule::EvenOdd);
-    let _ = cr.fill();
 }
 
 pub(super) fn button(
@@ -616,7 +587,7 @@ impl Workspace {
                     if dark { "moon" } else { "sun" },
                     12.,
                     if dark { "浅色外观" } else { "深色外观" },
-                    |e, _, _| e.dark = !e.dark,
+                    |e, _, cx| settings::set_dark(!e.dark, cx),
                 )
                 .w(ui(26.)),
             )
@@ -1028,11 +999,11 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.85))
                             .tooltip(tooltip(
-                                if playing {
-                                    "暂停  空格"
-                                } else {
-                                    "播放  空格"
-                                },
+                                &format!(
+                                    "{}  {}",
+                                    if playing { "暂停" } else { "播放" },
+                                    bindings::label("play")
+                                ),
                                 dark,
                             ))
                             .on_click(cx.listener(|e, _, _, cx| {
@@ -1124,7 +1095,7 @@ impl Workspace {
                     dark,
                     label,
                     if fast { "流畅预览" } else { "原画预览" },
-                    move |e, _, _| e.controls.fast = fast,
+                    move |_, _, cx| settings::set_fast(fast, cx),
                 )
                 .h(ui(17.))
                 .w(ui(30.))
@@ -1248,7 +1219,7 @@ impl Workspace {
                     dark,
                     "fullscreen",
                     12.,
-                    "专注预览  Ctrl+Shift+F",
+                    &format!("专注预览  {}", bindings::label("focus")),
                     |e, _, _| e.toggle_focus(),
                 )
                 .relative()
@@ -1295,6 +1266,7 @@ fn crop(e: &mut Workspace, w: &mut Window, _: &mut Context<Workspace>) {
 
 #[derive(Clone, Copy)]
 enum Command {
+    Experience,
     Open(Tab),
     Layers,
     Save,
@@ -1331,8 +1303,9 @@ impl Workspace {
             }
             Command::Rename => rename(self, w, cx),
             Command::Folder => open_folder(self, w, cx),
-            Command::Dark => self.dark = !self.dark,
-            Command::Quality => self.controls.fast = !self.controls.fast,
+            Command::Experience => self.open_experience(cx),
+            Command::Dark => settings::set_dark(!self.dark, cx),
+            Command::Quality => settings::set_fast(!self.controls.fast, cx),
             Command::Repeat => self.controls.looping = !self.controls.looping,
             Command::Guides => self.controls.guides = !self.controls.guides,
             Command::Wide => self.toggle_wide(),
@@ -1482,6 +1455,7 @@ impl Workspace {
                 ("显示检查器", Command::Right, self.right),
                 ("画布与摄像头", Command::Open(Tab::Style), false),
                 ("还原面板布局", Command::ResetPanels, false),
+                ("体验设置…", Command::Experience, false),
             ],
             Menu::Monitor => vec![
                 ("收起两侧面板", Command::Wide, self.mode.wide.is_some()),

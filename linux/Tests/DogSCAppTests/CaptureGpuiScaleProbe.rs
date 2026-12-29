@@ -328,7 +328,8 @@ pub fn run(bin: &OsStr, scale: f32) {
     let config = tmp.path().join("dogsc");
     let folder = tmp.path().join("captures");
     fs::create_dir_all(&config).unwrap();
-    let prefs = serde_json::json!({"directory":folder,"delay":0,"source_mode":2,"minimize":false});
+    let prefs =
+        serde_json::json!({"directory":folder,"delay":0,"fps":30,"source_mode":2,"minimize":false});
     fs::write(config.join("recorder.json"), prefs.to_string()).unwrap();
     let mut child = Client(
         Command::new(bin)
@@ -370,7 +371,26 @@ pub fn run(bin: &OsStr, scale: f32) {
     }
     t.source();
     t.click(256, 28);
-    bounded("menu", 358, 388);
+    bounded("menu", 358, 422);
+    let settings_test = scale == 1. && width >= 1206 && height >= 821;
+    if settings_test {
+        // Exercise the second settings window and verify the existing strip
+        // applies a new default to the actual take without being restarted.
+        t.click(130, 335);
+        let settings = Probe::locate(&mut child, scale, Some(t.win));
+        settings.panel("preferences", 490, 490);
+        settings.click(60, 414);
+        wait(260);
+        settings.click(433, 365);
+        wait(180);
+        let updated: serde_json::Value =
+            serde_json::from_slice(&fs::read(config.join("recorder.json")).unwrap()).unwrap();
+        assert_eq!(updated["fps"], 60);
+        settings.click(452, 30);
+        t.panel("returned strip", 358, 102);
+        t.click(256, 28);
+        bounded("menu", 358, 422);
+    }
     t.click(150, 124);
     bounded("quality", 358, 451);
     // Exercise the expandable block on both short and high-density displays.
@@ -433,6 +453,9 @@ pub fn run(bin: &OsStr, scale: f32) {
     t.snapshot("review");
     let root = folder.read_dir().unwrap().next().unwrap().unwrap().path();
     let project = Project::load(&root).unwrap();
+    if settings_test {
+        assert!((project.sources[0].fps - 60.).abs() < 0.1);
+    }
     assert_eq!(project.sources[0].encoding.codec, codec);
     assert_eq!(
         project.sources[0].encoding.resolution,

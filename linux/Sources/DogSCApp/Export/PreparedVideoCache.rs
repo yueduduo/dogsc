@@ -3,10 +3,12 @@
 use super::*;
 #[path = "PreparedVideoFingerprint.rs"]
 mod fingerprint;
+#[path = "ExportCachePreferences.rs"]
+pub(crate) mod settings;
 #[path = "PreparedVideoVault.rs"]
 mod vault;
 pub(super) use fingerprint::Fingerprint;
-pub(crate) use vault::Vault;
+pub(crate) use vault::{Action, Usage, Vault};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Span {
@@ -48,11 +50,13 @@ impl Pass<'_> {
             if !eligible(project, options) {
                 return export_editor(project, output, options, progress, stop);
             }
-            let active = Self {
+            let session = self
+                .vault
+                .filter(|v| self.task != Task::ReuseOnly || v.root.is_dir())
+                .and_then(|v| v.session(&project.root, true).ok());
+            let active = Pass {
                 task: self.task,
-                vault: self.vault.filter(|v| {
-                    (self.task != Task::ReuseOnly || v.root.is_dir()) && v.open().is_ok()
-                }),
+                vault: session.as_ref(),
                 covered: self.covered,
             };
             return render(
@@ -68,7 +72,14 @@ impl Pass<'_> {
             return Ok(());
         }
         let vault = self.vault.ok_or("视频缓存未开启")?;
-        vault.open().map_err(|e| e.to_string())?;
+        let vault = vault
+            .session(&project.root, false)
+            .map_err(|e| e.to_string())?;
+        let active = Pass {
+            task: self.task,
+            vault: Some(&vault),
+            covered: self.covered,
+        };
         // Do not reserve or even inspect the user's eventual export path.
         render(
             project,
@@ -76,7 +87,7 @@ impl Pass<'_> {
             options,
             progress,
             stop,
-            Mode::Prepared(self),
+            Mode::Prepared(&active),
         )
     }
 
@@ -133,6 +144,9 @@ impl Pass<'_> {
         } else if cancel.load(Ordering::Relaxed) {
             return Err("已取消导出。".into());
         } else if self.background() {
+            if self.vault.is_some_and(Vault::limit_reached) {
+                return Err("已达缓存上限，可调高".into());
+            }
             return Err("暂时无法保存预渲染片段".into());
         }
         if self.background() {
@@ -172,6 +186,9 @@ pub(super) fn sections(project: &Project, fps: u32) -> Vec<Segment> {
     result
 }
 
+#[cfg(test)]
+#[path = "../../../Tests/DogSCAppTests/ExportCacheSettingsTests.rs"]
+mod management;
 #[cfg(test)]
 #[path = "../../../Tests/DogSCAppTests/PreparedVideoCacheTests.rs"]
 mod tests;

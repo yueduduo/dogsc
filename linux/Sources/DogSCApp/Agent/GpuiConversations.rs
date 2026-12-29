@@ -94,6 +94,7 @@ impl AssistantState {
         self.expanded = false;
         self.options = false;
         self.actions = false;
+        self.more = false;
         self.confirm_retry = None;
     }
 
@@ -142,6 +143,7 @@ impl AssistantState {
         }
         self.clear_turn();
         self.mode = Mode::Local;
+        self.synced = None;
         self.captions = false;
         self.clicks = false;
         self.scroll = ScrollHandle::new();
@@ -189,6 +191,7 @@ impl Workspace {
         let a = &mut self.assistant;
         a.options = false;
         a.actions = false;
+        a.more = false;
         a.confirm_retry = None;
         self.typing = false;
         let focus = cx.focus_handle();

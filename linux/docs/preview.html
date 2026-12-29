@@ -38,6 +38,13 @@ footer{margin-top:13px;gap:6px}.controls{gap:3px}
 #pair.side img,#mac video{width:100%;border-radius:10px}
 #mac video{display:block;aspect-ratio:3836/2160;background:#181b21;cursor:zoom-in}
 #mac video[hidden]{display:none}
+#viewport{overflow:hidden;border-radius:10px;position:relative}
+#viewport.detail:has(video:not([hidden])){aspect-ratio:1}
+#viewport.detail video:not(:fullscreen){position:absolute;max-width:none;width:var(--width);left:var(--x);top:var(--y);border-radius:0}
+#pair.side.dialog #stage,#pair.side.dialog img{max-height:none}
+#mac h2{min-height:21px}
+#focus{font-size:13px;padding:1px 6px}
+@media(min-width:941px){#pair.side.dialog{grid-template-columns:repeat(2,minmax(0,min(50% - 6px,100dvh - 220px)));justify-content:center}}
 #mac h2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
 #mac p{font-size:13px}
 @media(max-width:940px){#pair.side{grid-template-columns:100%}}
@@ -48,8 +55,8 @@ footer{margin-top:13px;gap:6px}.controls{gap:3px}
 <nav aria-label="实拍页面"></nav>
 <div>
 <div id="pair">
-<section id="mac" hidden><h2><span id="topic"></span><a id="frame" target="_blank" rel="noopener">逐帧检查 ↗</a></h2>
-<video id="sample" muted playsinline preload="none" aria-label="本地视频画面" title="点击全屏查看原始画面"></video>
+<section id="mac" hidden><h2><span id="topic"></span><button id="focus" hidden aria-pressed="false">聚焦窗口</button><a id="frame" target="_blank" rel="noopener">逐帧检查 ↗</a></h2>
+<div id="viewport"><video id="sample" muted playsinline preload="none" aria-label="本地视频画面" title="点击全屏查看原始画面"></video></div>
 <p id="context"></p></section>
 <div id="stage"><img id="shot" alt=""></div>
 </div>
@@ -83,6 +90,17 @@ const views=[
  ['large','4K 屏幕','layout-4k','在 4K 虚拟桌面上放大编辑器控件。'],
  ['dark','深色菜单','settings-dark@2x','菜单和文字跟随编辑器外观。'],
  ['tip','悬停提示','tooltip','把光标停在窗口最大化按钮，检查提示框的边缘和对比度。'],
+ ['experience','体验设置','experience-overview@2x','在剪辑台或录制条按 Ctrl+, 打开独立窗口。下方的入口可切换详情页，Esc 返回。'],
+ ['recording','录制设置','experience-recording@2x','选择下次录制的麦克风、摄像头悬浮窗、帧率与倒计时。整屏和区域录制会收起相机预览，避免画面重复。'],
+ ['editSettings','编辑与导出','experience-editor@2x','切换预览清晰度、吸附和悬停扫视。可恢复编辑器布局，并为新工程选择默认导出分辨率。'],
+ ['cache','导出缓存','experience-cache@2x','查看当前项目和其他项目的缓存量。可更改缓存上限，清理时会保留当前工程和正在导出的分段。'],
+ ['keys','快捷键','experience-shortcuts@2x','在剪辑台按 Ctrl+/。可搜索操作、改键或恢复默认值。组合键有冲突时会提示原因。'],
+ ['general','通用设置','experience-general@2x','选择语言、跟随系统或指定明暗外观。更改工程目录、关联本地素材库。'],
+ ['aiSettings','AI 设置','experience-ai@2x','选择剪辑方式、请求包含的数据，或复制当前工程的 MCP 配置。实拍展示本机剪辑，模型和选项随已安装工具变化。'],
+ ['permissions','权限检查','experience-permissions@2x','检查 X11、FFmpeg、V4L2 与 PulseAudio 状态。画面来自独立虚拟桌面，设备状态会因机器而异。'],
+ ['about','关于 DogSC','experience-about@2x','查看本地版本、更新记录、用户指南和项目源码。'],
+ ['theme','深色设置','experience-dark@2x','切到深色后概览、编辑器和录制条一起更新。蓝色表示开启，分段按钮高亮当前选项。'],
+ ['smallSettings','紧凑设置','experience-compact@2x','将设置窗口缩到 462 × 396 逻辑像素，概览会收起辅助文字，底部导航保持可用。'],
  ['prefs','导出偏好','export-settings@2x','可将本工程的导出参数记为新项目默认值。'],
  ['prepared','后台准备','export-prepared','12 秒测试片分两段准备。更改片尾字幕后，第一段仍可复用。磁盘空间不足时会转为普通导出。'],
  ['export','导出成片','export@2x','输出视频或仅导出音频，可在导出前核对尺寸、帧率、编码和文件位置。']
@@ -90,6 +108,23 @@ const views=[
 const byId=id=>document.getElementById(id),stage=byId('stage'),shot=byId('shot'),nav=document.querySelector('nav');
 let current=0,comparing=new URLSearchParams(location.search).has('compare'),loadFrames;
 const video=byId('sample'), compare=byId('compare');
+// Screen coordinates are from the original 3836 × 2160 picture, before scaling.
+const windows={experience:[1571,702,693],recording:[1547,650,760],aiSettings:[1314,525,997]};
+let focusWindow=true;
+function framing(){
+ const rect=windows[views[current][0]],focus=byId('focus'),screen=byId('viewport');
+ focus.hidden=!rect;
+ byId('pair').classList.toggle('dialog',Boolean(rect));
+ screen.classList.toggle('detail',Boolean(rect&&focusWindow));
+ if(!rect)return;
+ const [x,y,size]=rect;
+ screen.style.setProperty('--x',(-x/size*100)+'%');
+ screen.style.setProperty('--y',(-y/size*100)+'%');
+ screen.style.setProperty('--width',(3836/size*100)+'%');
+ focus.textContent=focusWindow?'完整画面':'聚焦窗口';
+ focus.setAttribute('aria-pressed',String(focusWindow));
+}
+byId('focus').onclick=()=>{focusWindow=!focusWindow;framing()};
 function reference(){
  const record=comparisons[views[current][0]];
  const enabled=Boolean(record&&comparing);
@@ -99,6 +134,7 @@ function reference(){
  byId('mac').hidden=!enabled;
  byId('pair').classList.toggle('side',enabled);
  if(!enabled)return;
+ framing();
  const [frame,title,caption]=record;
  byId('topic').textContent='Mac · '+title;
  byId('frame').href='../dist/reference/index.html#f'+frame;
@@ -150,7 +186,12 @@ function show(){
  byId('title').textContent=title;byId('caption').textContent=caption;
  byId('count').textContent=(current+1)+' / '+views.length;
  Array.from(nav.children).forEach((el,i)=>el.setAttribute('aria-current',String(i===current)));
- if(nav.scrollWidth>nav.clientWidth)nav.children[current].scrollIntoView({block:'nearest',inline:'center'});
+ if(nav.scrollWidth>nav.clientWidth || nav.scrollHeight>nav.clientHeight){
+    const item=nav.children[current],r=item.getBoundingClientRect(),n=nav.getBoundingClientRect();
+    if(r.top<n.top)nav.scrollTop+=r.top-n.top;
+    if(r.bottom>n.bottom)nav.scrollTop+=r.bottom-n.bottom;
+    if(r.left<n.left || r.right>n.right)nav.scrollLeft+=r.left-n.left-(n.width-r.width)/2;
+ }
  scale(false);
  reference();
 }
