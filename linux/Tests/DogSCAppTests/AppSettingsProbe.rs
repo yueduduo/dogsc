@@ -16,18 +16,29 @@ fn green(p: &Pixbuf, x: usize, y: usize) -> u8 {
     p.read_pixel_bytes()[y * p.rowstride() as usize + x * 4 + 1]
 }
 
-fn backdrop(editor: &Display, dark: bool, dimmed: bool) {
+fn backdrop_matches(editor: &Display, dark: bool, dimmed: bool) -> (bool, u8) {
     let scale = editor.scale as usize;
     let frame = editor.pixels();
     let g = green(&frame, 220 * scale, 15 * scale);
-    assert!(
-        match (dark, dimmed) {
-            (true, _) => g < 70,
-            (false, true) => (175..230).contains(&g),
-            (false, false) => g > 235,
-        },
-        "unexpected editor header {g} · dark {dark} · dimmed {dimmed}"
-    );
+    let ok = match (dark, dimmed) {
+        (true, _) => g < 70,
+        (false, true) => (175..230).contains(&g),
+        (false, false) => g > 235,
+    };
+    (ok, g)
+}
+
+fn backdrop(editor: &Display, dark: bool, dimmed: bool) {
+    let mut last = 0;
+    for _ in 0..40 {
+        let (ok, g) = backdrop_matches(editor, dark, dimmed);
+        last = g;
+        if ok {
+            return;
+        }
+        wait(50);
+    }
+    panic!("unexpected editor header {last} · dark {dark} · dimmed {dimmed}");
 }
 
 fn wait_closed(view: &Display) {
@@ -110,7 +121,14 @@ pub(super) fn run(bin: &std::ffi::OsStr, scale: i16) {
         if name == "permissions" {
             wait(650)
         }
-        let frame = shot(name);
+        let mut frame = shot(name);
+        for _ in 0..30 {
+            if frame.read_pixel_bytes().as_ref() != original.as_ref() {
+                break;
+            }
+            wait(50);
+            frame = shot(name);
+        }
         assert!(
             frame.read_pixel_bytes().as_ref() != original.as_ref(),
             "failed to open {name}"
@@ -139,7 +157,7 @@ pub(super) fn run(bin: &std::ffi::OsStr, scale: i16) {
             );
         }
         view.mouse(35, 30, true);
-        wait(100);
+        wait(220);
     }
     let prefs = |name: &str| -> serde_json::Value {
         let bytes = fs::read(config.join("dogsc").join(name)).unwrap();

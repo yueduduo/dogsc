@@ -56,6 +56,53 @@ pub(super) fn set_above(w: &Window, above_windows: bool) {
     }
 }
 
+/// Let the area-selection overlay cover EWMH top/side panels so the frozen
+/// screenshot aligns 1:1 with the real screen instead of shifting below the bar.
+pub(super) fn set_fullscreen(w: &Window, full: bool) {
+    use x11rb::protocol::xproto::{ClientMessageEvent, EventMask, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+    let Some(id) = xid(w) else { return };
+    let Ok((conn, screen)) = x11rb::connect(None) else {
+        return;
+    };
+    let atom = |name: &[u8]| {
+        conn.intern_atom(false, name)
+            .ok()?
+            .reply()
+            .ok()
+            .map(|reply| reply.atom)
+    };
+    // GNOME Mutter refuses to fullscreen a DIALOG window over its top bar.
+    // Promote the overlay to NORMAL while selecting, then restore DIALOG.
+    if let (Some(kind), Some(normal), Some(dialog)) = (
+        atom(b"_NET_WM_WINDOW_TYPE"),
+        atom(b"_NET_WM_WINDOW_TYPE_NORMAL"),
+        atom(b"_NET_WM_WINDOW_TYPE_DIALOG"),
+    ) {
+        let target = if full { normal } else { dialog };
+        let _ = conn
+            .change_property32(PropMode::REPLACE, id, kind, AtomEnum::ATOM, &[target])
+            .map(|reply| reply.check());
+    }
+    if let (Some(state), Some(fullscreen)) =
+        (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_FULLSCREEN"))
+    {
+        let event = ClientMessageEvent::new(32, id, state, [u32::from(full), fullscreen, 0, 1, 0]);
+        let _ = conn
+            .send_event(
+                false,
+                conn.setup().roots[screen].root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                event,
+            )
+            .map(|v| v.check());
+    }
+    let _ = conn.flush();
+    if !full {
+        set_above(w, true);
+    }
+}
+
 // Shape the actual X window as well as the GPUI cards. This leaves all
 // space between the strip and its detached controls visible and clickable.
 pub(super) fn shape(w: &Window, state: &Recorder, dims: Size<Pixels>) {

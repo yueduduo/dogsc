@@ -491,6 +491,9 @@ impl Recorder {
             self.script.save();
         }
         self.remember_anchor(w);
+        if self.page == Page::Area && page != Page::Area {
+            selection::set_fullscreen(w, false);
+        }
         if page != Page::Area {
             if let Some(area) = self.selection.take() {
                 crate::workspace::release_image(w, area.image);
@@ -533,6 +536,7 @@ impl Recorder {
             Page::Freeze => (1., 1.),
             Page::Area => {
                 if let Some(a) = &self.selection {
+                    selection::set_fullscreen(w, true);
                     w.resize(a.bounds);
                     selection::shape(w, self, a.bounds);
                     selection::place(w, point(px(0.), px(0.)));
