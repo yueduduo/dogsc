@@ -170,3 +170,9 @@ mod multi_selection;
 mod group_clipboard;
 #[path = "TimelineReorderProjectionTests.rs"]
 mod group_drag;
+#[path = "EditorTimelineMagneticSnapTests.rs"]
+mod magnetic_snap;
+#[path = "EditorTimelineOverviewTests.rs"]
+mod overview_controls;
+#[path = "EditorTimelineMarkerTests.rs"]
+mod recording_markers;

@@ -180,7 +180,7 @@ impl Waveforms {
                 self.peaks(path, gain, source_time(left), source_time(right), &mut bins);
             }
         }
-        fill(cr, (x, y, w, h), background, 0.);
+        fill(cr, (left, y, right - left, h), background, 0.);
         Self::contour(cr, (left, y, right - left, h), &bins, ink);
     }
 

@@ -49,7 +49,7 @@ impl Project {
                 if (a <= m.time && m.time < b) || ((b - total).abs() < EPS && m.time == total) {
                     marks.push(Marker {
                         time: offset + (m.time - a) * ratio,
-                        name: m.name.clone(),
+                        ..m.clone()
                     });
                 }
             }

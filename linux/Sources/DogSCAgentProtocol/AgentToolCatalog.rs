@@ -19,8 +19,8 @@ pub(super) fn tools() -> Vec<Value> {
             json!({"revision":string,"cues":{"type":"array","items":{"type":"object",
                 "properties":{"start":number,"end":number,"text":string,"secondary":string},
                 "required":["start","end","text"],"additionalProperties":false}}}), &["cues"]),
-        spec("marker_add","Add a point marker for review.",
-            json!({"start":number,"name":string,"revision":string}), &["start"]),
+        spec("marker_add","Add a point marker or provide a later end in output seconds for a range.",
+            json!({"start":number,"end":number,"name":string,"revision":string}), &["start"]),
         spec("zoom_auto","Rebuild automatic zooms from local clicks. Manual zooms are retained.",
             json!({"revision":string}), &[]),
         spec("zoom_add","Zoom on a normalized point in the recording. End includes the fade out. Zooms cannot overlap.",
@@ -75,6 +75,7 @@ pub(super) enum Tool {
     },
     MarkerAdd {
         start: f64,
+        end: Option<f64>,
         name: Option<String>,
     },
     ZoomAuto {},

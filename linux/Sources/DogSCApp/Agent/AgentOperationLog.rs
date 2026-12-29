@@ -243,14 +243,18 @@ pub(super) fn evaluate(source: &Project, at: f64, edits: Vec<Tool>) -> Result<Pr
                 }
                 review.record_cuts(&draft, ranges);
             }
-            Tool::MarkerAdd { start, name } => {
+            Tool::MarkerAdd { start, end, name } => {
                 let label = name
                     .as_deref()
                     .and_then(|n| n.lines().next())
                     .filter(|s| !s.is_empty())
                     .map(|s| format!(" · {}", s.chars().take(32).collect::<String>()))
                     .unwrap_or_default();
-                review.step(*start, format!("在 {start:.2} 秒添加标记{label}"));
+                let text = match end {
+                    Some(end) => format!("在 {start:.2}–{end:.2} 秒添加范围标记{label}"),
+                    None => format!("在 {start:.2} 秒添加标记{label}"),
+                };
+                review.step(*start, text);
             }
             Tool::ZoomAuto {} => previous_zooms = Some(draft.zooms.clone()),
             Tool::ZoomAdd {

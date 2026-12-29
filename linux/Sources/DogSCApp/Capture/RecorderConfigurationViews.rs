@@ -213,3 +213,125 @@ impl Recorder {
             .into_any_element()
     }
 }
+
+// RecorderSavePopover.filePage. The segmented control is always visible,
+// including on a host where a codec is missing from its FFmpeg build.
+impl Recorder {
+    fn can_compact(&self) -> bool {
+        self.prefs.source_mode == 1 && self.prefs.encoding.codec == CaptureCodec::Hevc
+    }
+    pub(in super::super) fn quality_extra(&self) -> f32 {
+        let choices = if self.resolution_open { 3. * 34. } else { 0. };
+        let compact = if self.can_compact() { 34. } else { 0. };
+        42. + 36. + choices + compact
+    }
+    pub(super) fn capture_quality(&self, cx: &mut Context<Self>) -> Div {
+        let p = palette(self.dark);
+        let current = self.prefs.encoding;
+        let mut codecs = row()
+            .mx(px(6.))
+            .my(px(4.))
+            .p(px(2.))
+            .h(px(34.))
+            .flex_none()
+            .rounded(px(8.))
+            .bg(rgb(p.well));
+        for (i, codec) in CaptureCodec::ALL.into_iter().enumerate() {
+            let selected = codec == current.codec;
+            let label = if codec == CaptureCodec::ProRes422 {
+                "ProRes"
+            } else {
+                codec.label()
+            };
+            let support = self.codec_support.map(|v| v[i]);
+            let description = match support {
+                Some(false) => "当前 FFmpeg 不支持此录制编码",
+                Some(true) => match codec {
+                    CaptureCodec::H264 => "H.264 · 最高 4096 × 2304，兼容性好",
+                    CaptureCodec::Hevc => "HEVC · 支持原始分辨率，软件编码占用较多 CPU",
+                    CaptureCodec::ProRes422 => "ProRes 422 · 10 位编码，录制文件较大",
+                },
+                None => "正在检查录制编码…",
+            };
+            codecs = codecs.child(
+                self.button(("capture-codec", i), description, Tap::Codec(codec), cx)
+                    .flex_1()
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if selected { p.text } else { p.muted }))
+                    .when(selected, |b| {
+                        b.bg(rgb(p.panel)).border_1().border_color(rgb(p.line))
+                    })
+                    .when(support != Some(true), |b| b.opacity(0.45).cursor_default())
+                    .child(label),
+            );
+        }
+        let mut view = stack().flex_none().child(codecs).child(
+            self.button("resolution", "录制画质", Tap::ExpandResolution, cx)
+                .h(px(36.))
+                .px(px(8.))
+                .gap(px(9.))
+                .child(glyph("sparkle", 16., p.muted))
+                .child(current.resolution.label())
+                .child(spacer())
+                .child(glyph(
+                    if self.resolution_open {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    },
+                    10.,
+                    p.muted,
+                )),
+        );
+        if self.resolution_open {
+            for (i, limit) in CaptureResolution::ALL.into_iter().enumerate() {
+                let selected = current.resolution == limit;
+                view = view.child(
+                    self.button(
+                        ("resolution-option", i),
+                        limit.label(),
+                        Tap::Resolution(limit),
+                        cx,
+                    )
+                    .h(px(34.))
+                    .ml(px(20.))
+                    .px(px(8.))
+                    .gap(px(9.))
+                    .justify_start()
+                    .child(
+                        div()
+                            .size(px(16.))
+                            .when(selected, |v| v.child(glyph("check", 16., p.blue))),
+                    )
+                    .child(limit.label()),
+                );
+            }
+        }
+        if self.can_compact() {
+            view = view.child(
+                self.button(
+                    "compact-window",
+                    "仅用于 HEVC 单窗口录制。保持分辨率和帧率，压缩更强，细节可能略有损失。",
+                    Tap::CompactWindow,
+                    cx,
+                )
+                .h(px(34.))
+                .px(px(8.))
+                .gap(px(9.))
+                .child(div().size(px(16.)).when(current.compact_window, |v| {
+                    v.child(glyph("check", 16., p.blue))
+                }))
+                .child("窗口录制节省空间")
+                .child(spacer())
+                .child(secondary(
+                    if current.compact_window { "开" } else { "关" },
+                    p,
+                )),
+            );
+        }
+        view
+    }
+}

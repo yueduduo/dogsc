@@ -96,7 +96,9 @@ fn main() {
     )
     .unwrap();
     fs::write(root.join("pages.md"), md).unwrap();
-    fs::copy("docs/video/index.html", root.join("index.html")).unwrap();
+    for file in ["index.html", "comparisons.js"] {
+        fs::copy(Path::new("docs/video").join(file), root.join(file)).unwrap();
+    }
 }
 #[test]
 fn chapters_are_ordered_and_nonempty() {

@@ -17,10 +17,7 @@ fn primary_only_packs_in_source_order_and_preserves_both_sides_of_a_cropped_dest
     p.segments[1].crop = Some([0.2, 0., 0.7, 0.8]);
     p.segments[2].crop = Some([0.2, 0.1, 0.3, 0.4]);
     p.segments[2].audio.system_volume = Some(0.35);
-    p.markers.push(Marker {
-        time: 12.,
-        name: "end".into(),
-    });
+    p.put_marker(p.new_marker(12., None, "end".into()));
     let original = p.segments.clone();
     let snapshot = CopiedGroup::capture(&p, &disjoint()).unwrap();
     assert_eq!(snapshot.end, 9.);

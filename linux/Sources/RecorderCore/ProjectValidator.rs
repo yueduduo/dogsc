@@ -146,10 +146,10 @@ impl Project {
             }
         }
         if self.cues.iter().any(|c| !valid(c.start, c.end))
-            || self
-                .markers
-                .iter()
-                .any(|m| !(0.0..=duration + EPS).contains(&m.time))
+            || self.markers.iter().any(|m| {
+                !(0.0..=duration + EPS).contains(&m.time)
+                    || m.duration.is_some_and(|d| !d.is_finite() || d <= 0.)
+            })
         {
             return Err("标记或字幕时间超出成片范围".into());
         }

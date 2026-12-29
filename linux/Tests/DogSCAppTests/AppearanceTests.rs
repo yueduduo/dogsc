@@ -160,7 +160,7 @@ fn appearance(scale: i32) {
         "{w} × {h}"
     );
     if !motion && scale == 2 {
-        layout::compare(&snapshot, 2, 2.);
+        layout::compare(&snapshot, 2, 2., 0.92);
     }
     assert!(vw >= 595 && vh >= 316, "{vw} × {vh}");
 }

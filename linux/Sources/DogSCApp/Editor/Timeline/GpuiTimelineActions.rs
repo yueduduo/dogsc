@@ -15,6 +15,7 @@ pub(super) enum Command {
     Delete,
     DeleteGroup,
     Mark,
+    MarkerAction(marker_edit::Command),
     Ripple(bool),
     Overlay,
     Detach,
@@ -66,14 +67,18 @@ impl Workspace {
 
     pub(in crate::workspace) fn timeline_mark(&mut self) {
         let time = self.position;
-        self.edit(|p| {
-            p.markers.push(Marker {
-                time,
-                name: format!("标记 {}", p.markers.len() + 1),
-            });
-            p.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        if let Some(i) = markers::current(&self.project, time) {
+            self.marker_command(marker_edit::Command::Remove(i));
+            return;
+        }
+        let mut index = 0;
+        if self.edit(|p| {
+            let marker = p.new_marker(time, None, String::new());
+            index = p.put_marker(marker);
             Ok(())
-        });
+        }) {
+            self.focus_marker(index);
+        }
     }
 
     fn timeline_paste(&mut self, selection: Selection, index: usize) {
@@ -125,9 +130,15 @@ impl Workspace {
             let menu = self.timeline.menu.take().is_some();
             let gesture = self.timeline.gesture.take().is_some();
             if gesture {
+                self.timeline.markers.draft = None;
+                self.timeline.magnet = Default::default();
                 self.timeline.marquee = None;
                 self.timeline.projection = None;
                 self.status.clear();
+            }
+            if !menu && !gesture && self.timeline.markers.selected.take().is_some() {
+                self.status.clear();
+                return true;
             }
             if !menu && !gesture && self.timeline.multiple.as_ref().is_some_and(|s| s.len() > 0) {
                 self.timeline.multiple = Some(Arc::default());
@@ -139,6 +150,8 @@ impl Workspace {
         }
         let cmd = match (ctrl, key) {
             (true, "a") => {
+                self.timeline.markers.draft = None;
+                self.timeline.magnet = Default::default();
                 self.timeline.gesture = None;
                 self.timeline.marquee = None;
                 self.timeline.projection = None;
@@ -152,6 +165,7 @@ impl Workspace {
             (true, "v") => Paste,
             (true, "d") => Duplicate,
             (false, "m") => Mark,
+            (false, "n") => Snap,
             (false, "q") => Ripple(true),
             (false, "w") => Ripple(false),
             (false, "s") => Split,
@@ -170,6 +184,8 @@ impl Workspace {
     ) {
         self.timeline.menu = None;
         self.timeline.gesture = None;
+        self.timeline.markers.draft = None;
+        self.timeline.magnet = Default::default();
         self.timeline.marquee = None;
         self.timeline.projection = None;
         let index = target.unwrap_or_else(|| self.index());
@@ -191,6 +207,7 @@ impl Workspace {
             Redo => self.redo(),
             Split => self.timeline_split(),
             Mark => self.timeline_mark(),
+            MarkerAction(op) => self.marker_command(op),
             Copy | Cut | Duplicate => {
                 if target.is_none()
                     && self
@@ -264,7 +281,9 @@ impl Workspace {
                 }
             }
             Delete | DeleteGroup => {
-                if let Some(group) = self
+                if let Some(i) = self.timeline.markers.selected.filter(|_| target.is_none()) {
+                    self.marker_command(marker_edit::Command::Remove(i));
+                } else if let Some(group) = self
                     .timeline
                     .multiple
                     .clone()

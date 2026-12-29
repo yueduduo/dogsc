@@ -792,6 +792,28 @@ fn render(p: &Pen<'_>, name: &str) {
             cr.close_path();
             p.shape();
         }
+        "wand" | "wand.and.stars" | "wand.and.rays" => {
+            // AppLineIcon.Drawing.wand uses a solid accent under the top star.
+            p.path(&[
+                (14.5, 1.8),
+                (15.2, 3.05),
+                (16.45, 3.75),
+                (15.2, 4.45),
+                (14.5, 5.7),
+                (13.8, 4.45),
+                (12.55, 3.75),
+                (13.8, 3.05),
+            ]);
+            cr.close_path();
+            p.fill();
+            p.path(&[(4., 16.), (12.5, 7.5)]);
+            p.path(&[(11., 6.), (14., 9.)]);
+            p.path(&[(14.5, 2.5), (14.5, 5.)]);
+            p.path(&[(13.25, 3.75), (15.75, 3.75)]);
+            p.path(&[(16.5, 9.), (16.5, 11.)]);
+            p.path(&[(15.5, 10.), (17.5, 10.)]);
+            p.outline();
+        }
         "ai" | "sparkle" | "system-run" => {
             cr.move_to(10., 3.5);
             cr.curve_to(10.6, 6.8, 13.2, 9.4, 16.5, 10.);
@@ -846,6 +868,28 @@ fn render(p: &Pen<'_>, name: &str) {
             let _ = cr.fill_preserve();
             p.circle(10., 10., 6.5);
             p.outline();
+        }
+        "subtitle-bold" => {
+            // Solid B with two open counters. Font hinting and fallback
+            // differ across X11 desktops, so use the toolbar's line grid.
+            cr.set_fill_rule(cairo::FillRule::EvenOdd);
+            cr.move_to(4., 3.);
+            cr.line_to(10.1, 3.);
+            cr.curve_to(16.1, 3., 16.7, 8.1, 13.2, 9.5);
+            cr.curve_to(17.6, 10.6, 16.9, 17., 10.4, 17.);
+            cr.line_to(4., 17.);
+            cr.close_path();
+            cr.move_to(7., 5.3);
+            cr.line_to(10., 5.3);
+            cr.curve_to(13.2, 5.3, 13.2, 8.6, 10., 8.6);
+            cr.line_to(7., 8.6);
+            cr.close_path();
+            cr.move_to(7., 10.7);
+            cr.line_to(10.2, 10.7);
+            cr.curve_to(14., 10.7, 14., 14.6, 10.2, 14.6);
+            cr.line_to(7., 14.6);
+            cr.close_path();
+            let _ = cr.fill();
         }
         "bold" => {
             p.path(&[(6., 4.), (6., 16.), (11., 16.)]);
@@ -1315,6 +1359,22 @@ mod tests {
         drop(cr);
         let bytes = surface.data().unwrap().to_vec();
         bytes
+    }
+
+    #[test]
+    fn subtitle_cleanup_wand_preserves_both_stars_and_diagonal() {
+        for size in [10, 12, 20, 24] {
+            let data = pixels("wand.and.stars", size);
+            assert_eq!(data, pixels("wand", size));
+            assert_ne!(data, pixels("sparkle", size));
+            for (x, y) in [(14.5, 3.75), (16.5, 10.), (4., 16.), (9., 11.)] {
+                let i = ((2 + (y * size as f64 / 20.) as usize) * (size as usize + 4)
+                    + 2
+                    + (x * size as f64 / 20.) as usize)
+                    * 4;
+                assert!(data[i..i + 4].iter().any(|a| *a > 20), "{size} at {x}, {y}");
+            }
+        }
     }
 
     #[test]

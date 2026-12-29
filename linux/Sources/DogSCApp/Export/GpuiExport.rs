@@ -11,6 +11,10 @@ use std::{
     time::Instant,
 };
 
+#[path = "EditorExportPreparation.rs"]
+mod preparation;
+use preparation::Preparation;
+
 #[path = "EditorExportPreferencesPanel.rs"]
 mod preference_panel;
 #[path = "EditorExportPreferences.rs"]
@@ -32,6 +36,8 @@ pub(super) struct ExportState {
     mix: bool,
     error: String,
     job: Option<Worker>,
+    preparation: Preparation,
+    reused: f64,
     fraction: f64,
     finished: Option<PathBuf>,
     elapsed: f64,
@@ -99,6 +105,7 @@ fn pointer_fraction(bounds: Bounds<Pixels>, x: Pixels) -> f64 {
 
 enum Update {
     Progress(f64),
+    Reused(f64),
     Finished(crate::project::Result<()>),
 }
 struct Worker {
@@ -185,18 +192,38 @@ impl ExportState {
         let (tx, updates) = mpsc::channel();
         self.fraction = 0.;
         self.elapsed = 0.;
+        self.reused = 0.;
+        let idle = self.preparation.take_worker();
+        let complete_video = self.selected.is_none() && !self.audio();
         match std::thread::Builder::new()
             .name("dogsc-export".into())
             .spawn(move || {
-                let result = export(
-                    &project,
-                    &output,
-                    &options,
-                    |f| {
-                        let _ = tx.send(Update::Progress(f));
-                    },
-                    &cancel,
-                );
+                use crate::export::prepared::{Pass, Task, Vault};
+                // Await the cancelled idle encoder off the window thread.
+                drop(idle);
+                let progress = |f| {
+                    let _ = tx.send(Update::Progress(f));
+                };
+                let result = if complete_video {
+                    let vault = Vault::automatic();
+                    let duration = project.duration();
+                    let pass = Pass {
+                        task: if Preparation::enabled() {
+                            Task::Deliver
+                        } else {
+                            Task::ReuseOnly
+                        },
+                        vault: Some(&vault),
+                        covered: &|span| {
+                            if span.reused {
+                                let _ = tx.send(Update::Reused((span.end - span.start) / duration));
+                            }
+                        },
+                    };
+                    pass.run(&project, &options, Some(&output), &progress, &cancel)
+                } else {
+                    export(&project, &output, &options, progress, &cancel)
+                };
                 let _ = tx.send(Update::Finished(result));
             }) {
             Ok(thread) => {
@@ -218,6 +245,7 @@ impl ExportState {
         self.elapsed = job.started.elapsed().as_secs_f64();
         let result = loop {
             match job.updates.try_recv() {
+                Ok(Update::Reused(fraction)) => self.reused += fraction,
                 Ok(Update::Progress(v)) => self.fraction = v.clamp(0., 0.99),
                 Ok(Update::Finished(result)) => break result,
                 Err(mpsc::TryRecvError::Empty) => return None,
@@ -231,7 +259,12 @@ impl ExportState {
                 self.size = job.path.metadata().map(|v| v.len()).unwrap_or_default();
                 self.finished = Some(job.path.clone());
                 self.fraction = 1.;
-                Some(format!("导出完成 · {}", job.path.display()))
+                let reused = if self.reused > 0. {
+                    format!(" · 已复用 {:.0}% 画面", self.reused * 100.)
+                } else {
+                    String::new()
+                };
+                Some(format!("导出完成{reused} · {}", job.path.display()))
             }
             Err(e) => {
                 self.error = e.clone();
@@ -312,6 +345,7 @@ impl Workspace {
     }
 
     pub(super) fn stop_export(&mut self) {
+        drop(self.export.preparation.take_worker());
         drop(self.export.job.take());
     }
 
@@ -395,6 +429,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.export.preparation.tick(
+            &self.project,
+            &self.revision,
+            self.export.preferences.as_ref().map(|d| d.settings),
+            self.playing
+                || self.timeline.skim.is_some()
+                || self.crop.is_some()
+                || self.typing
+                || self.export.job.is_some(),
+        );
         if self.export.preferences.is_some() {
             return self.export_preference_view(window, cx);
         }
@@ -1118,6 +1162,24 @@ impl Workspace {
             );
         }
         left = left.child(facts);
+        if !s.audio()
+            && s.selected.is_none()
+            && !running
+            && duration >= 10.
+            && (Preparation::enabled() || (done && s.reused > 0.))
+        {
+            let status = if done {
+                format!("本次导出复用 {:.0}% 画面", s.reused * 100.)
+            } else {
+                s.preparation.status(duration)
+            };
+            left = left.child(
+                row(6.)
+                    .mt(ui(10.))
+                    .child(glyph("bolt-circle", 14., c.blue))
+                    .child(txt(status, 12., c.muted)),
+            );
+        }
         let error = if !s.error.is_empty() {
             Some(s.error.clone())
         } else if !done && !running {

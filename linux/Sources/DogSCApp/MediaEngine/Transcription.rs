@@ -1,13 +1,13 @@
 //! Optional offline captions using a user-installed whisper.cpp CLI and model.
 use crate::{
     export::{export, ExportOptions},
-    project::{Project, Result},
+    project::{Cue, Project, Result},
 };
 use std::{
     fs::{File, Permissions},
     io::{Read, Seek, SeekFrom},
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -91,38 +91,8 @@ fn recognize_with(
     if language.is_empty() {
         return Err("请使用 auto 或语言代码（例如 zh、en）。".into());
     }
-    let workspace = tempfile::Builder::new()
-        .prefix("dogsc-captions-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()
-        .map_err(|e| e.to_string())?;
+    let (workspace, evidence) = render_narration(project, cancel)?;
     let dir = workspace.path();
-    // Preserve the actual cut order, retiming, silent sections and mix gains.
-    let audio = ExportOptions {
-        codec: "aac".into(),
-        ..Default::default()
-    };
-    export(project, &dir.join("timeline.m4a"), &audio, |_| {}, cancel)?;
-    run(
-        Command::new("ffmpeg").args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-i",
-            "timeline.m4a",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-c:a",
-            "pcm_s16le",
-            "speech.wav",
-        ]),
-        dir,
-        cancel,
-    )?;
     run(
         cli.arg("-m").arg(model).args([
             "-l",
@@ -143,7 +113,185 @@ fn recognize_with(
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
-    project.import_srt(&srt)
+    let mut observed = project.clone();
+    observed.import_srt(&srt)?;
+    // Some builds return a successful process exit and a non-empty SRT
+    // containing only [BLANK_AUDIO]. Keep the user's existing cues intact.
+    observed.cues.retain(|cue| spoken(cue, &evidence));
+    if observed.cues.is_empty() {
+        return Err("未识别到可用的口播字幕，原内容不变。".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    project.cues = observed.cues;
+    Ok(())
+}
+
+#[path = "SpeechAcousticEvidence.rs"]
+mod acoustics;
+#[path = "SubtitleText.rs"]
+mod subtitle_text;
+use acoustics::Evidence;
+
+fn spoken(cue: &Cue, evidence: &Evidence) -> bool {
+    let label = cue.text.trim().to_ascii_lowercase();
+    label.chars().any(char::is_alphanumeric)
+        && !evidence.fully_quiet(cue)
+        && !matches!(
+            label.as_str(),
+            "[blank_audio]"
+                | "[silence]"
+                | "(silence)"
+                | "[music]"
+                | "(music)"
+                | "[no_speech]"
+                | "[no speech]"
+                | "[inaudible]"
+                | "[applause]"
+                | "(applause)"
+        )
+}
+
+fn narration(source: &Project) -> Project {
+    let mut p = source.clone();
+    p.interaction = Default::default();
+    p.audio_clips.retain(|a| a.kind == "voiceover");
+    for s in &mut p.segments {
+        if source.sources[s.source].mic.is_some() && s.audio.levels(source).1 > 0. {
+            s.audio.is_system_muted = Some(true);
+        }
+    }
+    p
+}
+
+fn render_narration(
+    project: &Project,
+    cancel: &AtomicBool,
+) -> Result<(tempfile::TempDir, Evidence)> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    let workspace = tempfile::Builder::new()
+        .prefix("dogsc-captions-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let dir = workspace.path();
+    // Preserve the actual cut order, retiming, silent sections and mix gains.
+    let audio = ExportOptions {
+        codec: "aac".into(),
+        ..Default::default()
+    };
+    export(
+        &narration(project),
+        &dir.join("timeline.m4a"),
+        &audio,
+        |_| {},
+        cancel,
+    )?;
+    run(
+        Command::new("ffmpeg").args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            "timeline.m4a",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+            "speech.wav",
+        ]),
+        dir,
+        cancel,
+    )?;
+
+    let evidence = Evidence::measure(&dir.join("speech.wav"), cancel)?;
+    Ok((workspace, evidence))
+}
+
+pub(crate) enum Action {
+    Recognize(PathBuf),
+    Import(PathBuf),
+    Tidy,
+    Align,
+    Split,
+}
+
+impl Action {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Recognize(_) => "本地语音转写",
+            Self::Import(_) => "导入 SRT",
+            Self::Tidy => "整理字幕",
+            Self::Align => "对齐语音",
+            Self::Split => "自动分行",
+        }
+    }
+}
+
+pub(crate) struct Proposal {
+    pub title: &'static str,
+    pub raw: Vec<Cue>,
+    pub cues: Vec<Cue>,
+    pub replace: bool,
+    pub splits: usize,
+}
+
+pub(crate) fn prepare(mut p: Project, action: Action, cancel: &AtomicBool) -> Result<Proposal> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    let title = action.title();
+    let replace = matches!(&action, Action::Import(_) | Action::Recognize(_));
+    if !replace && p.cues.is_empty() {
+        return Err("请先添加或导入字幕。".into());
+    }
+    match &action {
+        Action::Import(path) => {
+            if !path.is_file() {
+                return Err("请选择本地 SRT 文件。".into());
+            }
+            p.import_srt(path)?;
+        }
+        Action::Recognize(path) => recognize(&mut p, path, "auto", cancel)?,
+        _ => {}
+    }
+    let cues = match &action {
+        Action::Align => {
+            let (_, speech) = render_narration(&p, cancel)?;
+            p.cues.iter().map(|c| speech.settled(c)).collect()
+        }
+        Action::Tidy => subtitle_text::normalized(&p.cues),
+        _ => subtitle_text::lines(&p.cues),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    if cues.is_empty() {
+        return Err("没有可用字幕，已保留原内容。".into());
+    }
+    if !replace && cues == p.cues {
+        return Err(match action {
+            Action::Align => "未测到可校正的首尾静音，原字幕时间不变。",
+            Action::Split => "没有可自动分行的长字幕。",
+            _ => "字幕无需整理。",
+        }
+        .into());
+    }
+    let splits = cues.len().saturating_sub(p.cues.len());
+    Ok(Proposal {
+        title,
+        raw: p.cues,
+        cues,
+        replace,
+        splits,
+    })
 }
 
 #[cfg(test)]
@@ -189,11 +337,21 @@ mod tests {
             fs::write(Path::new(&args[1]).with_extension("ready"), []).unwrap();
             thread::sleep(Duration::from_secs(10));
         }
+        let response = env::var("DOGSC_TEST_RECOGNITION").unwrap_or_default();
+        let line = if response == "blank" {
+            "[BLANK_AUDIO]"
+        } else {
+            "离线测试"
+        };
         fs::write(
             "captions.srt",
-            "1\n00:00:00,120 --> 00:00:01,400\n离线测试\n",
+            format!("1\n00:00:00,120 --> 00:00:01,400\n{line}\n"),
         )
         .unwrap();
+        if response == "error" {
+            // A failed tool can leave a syntactically complete partial SRT.
+            std::process::exit(7);
+        }
     }
 
     #[test]
@@ -229,6 +387,12 @@ mod tests {
         assert_eq!(p.cues[0].text, "离线测试");
         assert_eq!(p.cues[0].end, 1.);
         p.cues[0].text = "保留字幕".into();
+        for response in ["blank", "error"] {
+            let mut cli = stub();
+            cli.env("DOGSC_TEST_RECOGNITION", response);
+            assert!(recognize_with(&mut p, &model, "auto", &cancel, cli).is_err());
+            assert_eq!(p.cues[0].text, "保留字幕");
+        }
         p.mic_volume = 0.;
         assert!(recognize_with(&mut p, &model, "auto", &cancel, stub()).is_err());
         assert_eq!(p.cues[0].text, "保留字幕");
@@ -252,3 +416,7 @@ mod tests {
         assert_eq!(p.cues[0].text, "保留字幕");
     }
 }
+
+#[cfg(test)]
+#[path = "../../../Tests/DogSCAppTests/SubtitleSpeechTests.rs"]
+mod speech_tests;

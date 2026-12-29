@@ -2,7 +2,7 @@
 //! boundaries, XComposite targets, event capture and the recovery journal.
 use super::*;
 use crate::{
-    capture::{self, Capture, Rect},
+    capture::{self, Capture, CaptureCodec, CaptureResolution, Rect},
     hotkeys::{Hotkey, Hotkeys},
     project::Result,
     session::Session,
@@ -117,6 +117,8 @@ enum Transfer {
 struct Recorder {
     page: Page,
     prefs: Settings,
+    codec_support: Option<[bool; 3]>,
+    resolution_open: bool,
     meter: microphone::InputMeter,
     focus: FocusHandle,
     dark: bool,
@@ -192,7 +194,10 @@ pub(super) fn toggle_recorder(cx: &mut App) -> ProjectResult<()> {
 }
 
 pub(super) fn open_recorder(cx: &mut App) -> Result<()> {
-    let bounds = Bounds::centered(None, size(px(358.), px(102.)), cx);
+    let bounds = Bounds::centered_at(
+        desktop::current(cx).bounds.center(),
+        size(px(358.), px(102.)),
+    );
     cx.open_window(
         WindowOptions {
             titlebar: None,
@@ -301,6 +306,8 @@ impl Recorder {
         Self {
             page: Page::Setup,
             prefs,
+            codec_support: None,
+            resolution_open: false,
             meter: microphone::InputMeter::default(),
             focus,
             dark: matches!(
@@ -367,6 +374,20 @@ impl Recorder {
         }
     }
     fn show(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        self.resolution_open = false;
+        if page == Page::Quality && self.codec_support.is_none() {
+            let probe = cx
+                .background_executor()
+                .spawn(async { CaptureCodec::ALL.map(|codec| codec.encoder().is_ok()) });
+            cx.spawn(async move |this, cx| {
+                let available = probe.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.codec_support = Some(available);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if page == Page::Mic {
             self.meter.open();
         } else if page != Page::Setup || self.page != Page::Mic {
@@ -417,7 +438,7 @@ impl Recorder {
             Page::Setup => (358., 102.),
             Page::Menu => (358., 388.),
             Page::Tour(_) => (490., 304.),
-            Page::Quality => (358., 373.),
+            Page::Quality => (358., 373. + self.quality_extra()),
             Page::Preview => (502., 424.),
             Page::Targets => (358., menu_height(self.targets.len())),
             Page::Mic => (358., self.microphone_height()),
@@ -453,7 +474,7 @@ impl Recorder {
                 self.page,
                 Page::Review | Page::Confirm | Page::Undo | Page::Saved
             );
-            let work = selection::work_area(b, self.anchor, scale);
+            let work = desktop::for_strip(b, self.anchor, scale);
             // Keep the buttons at their normal size on short displays.
             // Only the scrollable list, script or video viewport contracts.
             let fixed = match self.page {
@@ -508,6 +529,7 @@ impl Recorder {
     fn capture(&self) -> Capture {
         Capture {
             fps: self.prefs.fps,
+            encoding: self.prefs.encoding.for_target(self.prefs.source_mode == 1),
             cursor: self.prefs.cursor,
             clicks: self.prefs.clicks,
             mic: self.prefs.mic.clone(),

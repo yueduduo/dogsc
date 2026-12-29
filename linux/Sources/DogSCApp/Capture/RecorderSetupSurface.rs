@@ -376,6 +376,7 @@ impl Bar {
         let s = self.prefs.borrow().clone();
         let mut cfg = Capture {
             fps: s.fps,
+            encoding: s.encoding.for_target(s.source_mode == 1),
             cursor: s.cursor,
             clicks: s.clicks,
             mic: s.mic.clone(),

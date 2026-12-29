@@ -26,6 +26,7 @@ label{font-size:14px}button{border:0;color:var(--blue);font:inherit;cursor:point
 <label><input id="delta" type="checkbox"> 只看宽高不同的图标</label><strong id="count"></strong>
 </nav>
 <div id="grid"></div>
+<p id="empty" hidden role="status">这一组图标的可见笔画宽高都与 Mac 截图一致。取消勾选可逐个对照轮廓。</p>
 <p>偏移使用截图物理像素，正值表示向右或向下。轮廓值是允许微小平移后比较灰度笔画所得的余弦相似度，不衡量功能或整个界面的完成比例。图像边缘的抗锯齿可能改变测得的宽高。</p>
 </main>
 <script src="icons.js"></script>
@@ -38,6 +39,7 @@ function draw(){
  const items=icons.filter(i=>!$('delta').checked||distance(i));
  const metric={size:distance,offset:i=>Math.hypot(i[8],i[9]),shape:i=>1000-i[10]}[$('sort').value];
  if(metric)items.sort((a,b)=>metric(b)-metric(a));
+ $('empty').hidden=items.length!==0;
  $('count').textContent=items.length+' / '+icons.length;
  $('grid').replaceChildren(...items.map(([name,x,y,r,w,h,u,v,dx,dy,score])=>{
  const card=document.createElement('article');

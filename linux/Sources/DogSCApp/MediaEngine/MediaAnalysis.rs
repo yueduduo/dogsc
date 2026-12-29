@@ -60,6 +60,7 @@ pub fn probe(path: &Path) -> Result<Source> {
         std::mem::swap(&mut width, &mut height);
     }
     Ok(Source {
+        encoding: crate::capture::CaptureEncoding::from_probe(v, &data["format"]),
         video,
         duration,
         width,

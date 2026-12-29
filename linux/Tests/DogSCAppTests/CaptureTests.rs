@@ -36,7 +36,7 @@ fn check_capture_options() {
     config.system = Some("out.monitor".to_owned());
     let media = Path::new("media");
     // Exercise device selection without ever opening a physical camera.
-    let (_, outputs) = command(&config, media, None, 1.0);
+    let (_, outputs) = command(&config, media, None, 1.0).unwrap();
     assert_eq!(
         outputs,
         [
@@ -50,7 +50,7 @@ fn check_capture_options() {
         smoothing: 0.25,
         whitening: 0.1,
     };
-    let (cmd, outputs) = command(&config, media, Some((0, 0, 640, 480)), 1.0);
+    let (cmd, outputs) = command(&config, media, Some((0, 0, 640, 480)), 1.0).unwrap();
     assert_eq!(
         cmd.get_args()
             .filter(|arg| arg.to_string_lossy().contains("hflip"))
@@ -67,7 +67,7 @@ fn check_capture_options() {
     assert!(!filters[0].contains("chromakey"));
     assert!(filters[1].contains("smartblur") && filters[1].contains("chromakey"));
     config.camera_only = true;
-    let (cmd, _) = command(&config, media, None, 1.);
+    let (cmd, _) = command(&config, media, None, 1.).unwrap();
     assert!(cmd
         .get_args()
         .any(|v| v.to_string_lossy().contains("chromakey")));
@@ -526,7 +526,7 @@ fn camera_beauty_records_only_on_the_camera_stream() -> Fallible<()> {
             &media,
             (!camera_only).then_some((0, 0, 160, 90)),
             0.,
-        );
+        )?;
         let mut cmd = Command::new(production.get_program());
         // Retain output arguments exactly, replacing only the input section.
         let args: Vec<_> = production.get_args().collect();

@@ -14,6 +14,9 @@ const EPS: f64 = 1e-6;
 
 #[derive(Clone, Debug, Default)]
 pub struct Source {
+    /// Swift main-track inserts have their own media clock and decoration.
+    /// Only recordings are persisted in additionalSources.
+    pub inserted: Option<InsertedMedia>,
     /// Local crop of an additional recording. Legacy Linux projects may inherit
     /// the canvas crop until the user edits the primary recording's framing.
     pub crop: Option<[f64; 4]>,
@@ -25,6 +28,7 @@ pub struct Source {
     pub height: u32,
     pub fps: f64,
     pub has_audio: bool,
+    pub encoding: crate::capture::CaptureEncoding,
     pub mic: Option<PathBuf>,
     pub system: Option<PathBuf>,
     pub camera: Option<PathBuf>,
@@ -71,6 +75,14 @@ pub struct Cue {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Marker {
+    /// Each visible occurrence of one source anchor shares this identity.
+    #[serde(default = "Uuid::new_v4")]
+    pub id: Uuid,
+    #[serde(default = "recording_marker::first")]
+    pub number: usize,
+    /// Output seconds, independent of the speed of the source at the head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
     pub time: f64,
     pub name: String,
 }
@@ -290,6 +302,8 @@ impl Project {
 mod analysis;
 #[path = "../DogSCApp/Persistence/ProjectMediaExchange.rs"]
 mod exchange;
+#[path = "RecordingMarker.rs"]
+mod recording_marker;
 #[path = "../DogSCApp/Persistence/SubtitleExchange.rs"]
 mod subtitles;
 #[path = "ProjectTimelineEditingTransforms.rs"]
@@ -300,3 +314,7 @@ pub use analysis::{probe, probe_audio};
 #[path = "ProjectTimeline.rs"]
 mod timeline;
 pub use timeline::SegmentAudio;
+#[path = "InsertedMedia.rs"]
+mod inserted;
+pub(crate) use inserted::SegmentSceneStyle;
+pub use inserted::{InsertedMedia, ScreenCardAppearance};

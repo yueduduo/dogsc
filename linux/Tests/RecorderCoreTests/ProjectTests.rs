@@ -73,6 +73,9 @@ fn ripple_reorder_and_speed_move_each_lane() {
         automatic: false,
     });
     p.markers.push(Marker {
+        id: uuid::Uuid::new_v4(),
+        number: p.markers.len() + 1,
+        duration: Some(2.),
         time: 9.,
         name: "重说".into(),
     });
@@ -87,6 +90,7 @@ fn ripple_reorder_and_speed_move_each_lane() {
     p.move_segment(1, 0).unwrap();
     assert_eq!(p.duration(), 6.);
     assert_eq!(p.markers[0].time, 0.5);
+    assert_eq!(p.markers[0].duration, Some(2.));
     assert_eq!((p.masks[0].start, p.masks[0].end), (0., 1.));
     assert_eq!(p.zooms[0].start, 4.);
     p.trim(1, 1., 3.).unwrap();
@@ -168,6 +172,9 @@ fn package_roundtrip_recovery_and_source_isolation() {
     p.append(&video).unwrap();
     p.move_segment(1, 0).unwrap();
     p.markers.push(Marker {
+        id: uuid::Uuid::new_v4(),
+        number: p.markers.len() + 1,
+        duration: Some(1.1),
         time: 0.2,
         name: "标记".into(),
     });
@@ -247,6 +254,9 @@ fn scene_artwork_and_duplicate_markers_roundtrip_with_backup() {
     let previous = fs::read(p.manifest_path()).unwrap();
     p.segments.push(p.segments[0].clone());
     p.markers.push(Marker {
+        id: uuid::Uuid::new_v4(),
+        number: p.markers.len() + 1,
+        duration: None,
         time: 2.4,
         name: "第二遍".into(),
     });
@@ -754,4 +764,383 @@ fn invalid_additional_or_segment_crops_cannot_be_saved_or_appended() {
         assert_eq!(media_count(), count);
         fs::write(p.manifest_path(), &original).unwrap();
     }
+}
+
+const INSERT_ID: &str = "02020202-2222-4444-8888-1234567890AB";
+
+#[path = "InsertedMediaStyleTests.rs"]
+mod inserted_styles;
+
+fn swift_insert_fixture(root: &Path) -> Value {
+    clip(root);
+    let movie = root.join("media/插入.mp4");
+    assert!(Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x96:r=30:d=2,drawbox=x=80:w=80:h=96:c=blue:t=fill",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=2",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-c:a",
+            "aac"
+        ])
+        .arg(movie)
+        .status()
+        .unwrap()
+        .success());
+    json!({"version":28,"title":"含主轨视频的工程",
+        "media":{"screen":{"relativePath":"media/screen-0001.mov"}},
+        "timeline":{"sourceSequence":{"kind":"edited","segments":[
+            {"id":"00000000-0000-4000-8000-000000000009","sourceStart":0.,"sourceDuration":0.5},
+            {"id":INSERT_ID,"sourceStart":0.25,"sourceDuration":1.,"playbackRate":2.,
+             "media":{"name":"示例","path":"media/插入.mp4","fileDuration":2.,
+                "sourceAspectRatio":160./96.,"usesFrameStyle":false,
+                "properties":{},"elementEdits":{},"opaqueMetadata":{"key":"原始数据"},
+                "screenAppearance":{"borderColor":"#EEAA22","borderWidth":4.,"cornerRadius":16.}}}
+        ]}},
+        "recordingMarkers":[{"id":"01010101-1111-4111-8111-ABCDEF012345","name":"插入时钟","number":1,
+            "sourceTime":0.625,"insertedSourceID":INSERT_ID,"duration":0.125}]})
+}
+
+fn exported_frame_colors(p: &Project, path: &Path) -> Vec<[u8; 3]> {
+    dogsc::export::export(
+        p,
+        path,
+        &dogsc::export::ExportOptions {
+            fps: 30,
+            crf: 14,
+            ..Default::default()
+        },
+        |_| {},
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let out = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+        .arg(path)
+        .args([
+            "-vf", "crop=2:2", "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect()
+}
+
+#[test]
+fn swift_insert_clock_split_and_per_occurrence_appearance_survive_export() {
+    let tmp = tempdir().unwrap();
+    let root = create_package(tmp.path(), None).unwrap();
+    let original = swift_insert_fixture(&root).to_string();
+    fs::write(root.join("project.json"), &original).unwrap();
+    let mut p = Project::load(&root).unwrap();
+    assert_eq!(p.sources.len(), 2);
+    assert_eq!(p.locate(0.6875), (1, 0.625));
+    assert_eq!(p.markers[0].time, 0.6875);
+    assert_eq!(p.markers[0].duration, Some(0.125));
+    assert!(p.sources[1].has_audio);
+    let media = p.sources[1].inserted.as_ref().unwrap();
+    assert_eq!(media.name(), "示例");
+    assert_eq!(media.origin(), INSERT_ID);
+    assert_eq!(media.screen_appearance().unwrap().border_width, 4.);
+    p.split(0.75).unwrap();
+    p.segments[1].crop = Some([0., 0., 0.5, 1.]);
+    p.segments[2].crop = Some([0.5, 0., 0.5, 1.]);
+    p.set_inserted_appearance(
+        2,
+        true,
+        Some(ScreenCardAppearance {
+            corner_radius: 3.,
+            shadow_strength: 0.,
+            border_width: 1.,
+            border_color: "#993322".into(),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(!p.sources[p.segments[1].source]
+        .inserted
+        .as_ref()
+        .unwrap()
+        .uses_frame_style());
+    assert!(p.sources[p.segments[2].source]
+        .inserted
+        .as_ref()
+        .unwrap()
+        .uses_frame_style());
+    p.save().unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("project.json")).unwrap(),
+        original
+    );
+    let data: Value = serde_json::from_slice(&fs::read(root.join("linux.json")).unwrap()).unwrap();
+    assert_eq!(data["additionalSources"], json!([]));
+    let seq = &data["timeline"]["sourceSequence"]["segments"];
+    for i in [1, 2] {
+        assert!(seq[i]["sourceID"].is_null());
+        assert_eq!(seq[i]["media"]["markerOriginID"], INSERT_ID);
+        assert_eq!(seq[i]["media"]["opaqueMetadata"]["key"], "原始数据");
+        assert_eq!(seq[i]["playbackRate"], 2.);
+    }
+    assert_eq!(seq[2]["sourceStart"], 0.75);
+    assert_eq!(seq[2]["media"]["screenAppearance"]["cornerRadius"], 3.);
+    assert_eq!(data["recordingMarkers"][0]["insertedSourceID"], INSERT_ID);
+    assert!(data["recordingMarkers"][0]["sourceID"].is_null());
+    let mut loaded = Project::load(&root).unwrap();
+    assert_eq!(loaded.markers, p.markers);
+    assert_eq!(loaded.segments, p.segments);
+    let output = tmp.path().join("movie.mp4");
+    let frames = exported_frame_colors(&loaded, &output);
+    assert!(probe(&output).unwrap().has_audio);
+    assert_eq!(frames.len(), 30);
+    assert!(
+        frames[18][0] > 220 && frames[18][2] < 30,
+        "{:?}",
+        frames[18]
+    );
+    assert!(
+        frames[26][2] > 220 && frames[26][0] < 30,
+        "{:?}",
+        frames[26]
+    );
+    loaded.move_segment(1, 0).unwrap();
+    loaded.speed(0, 1.).unwrap();
+    loaded.trim(0, 0.375, 0.75).unwrap();
+    assert_eq!(loaded.markers[0].time, 0.25);
+    loaded.save().unwrap();
+    let saved = Project::load(&root).unwrap();
+    assert_eq!(saved.markers, loaded.markers);
+    assert_eq!(saved.locate(saved.markers[0].time), (0, 0.625));
+}
+
+#[test]
+fn swift_insert_images_and_freezes_rebuild_from_owned_originals() {
+    let tmp = tempdir().unwrap();
+    let src = create_package(tmp.path(), Some("source")).unwrap();
+    let dst = create_package(tmp.path(), Some("destination")).unwrap();
+    let mut data = swift_insert_fixture(&src);
+    let image = src.join("media/card.png");
+    assert!(Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=lime:s=160x96:d=1",
+            "-frames:v",
+            "1",
+            "-threads",
+            "1"
+        ])
+        .arg(&image)
+        .status()
+        .unwrap()
+        .success());
+    let seq = &mut data["timeline"]["sourceSequence"]["segments"];
+    let mut still = seq[1].clone();
+    still["id"] = json!("00000000-0000-4000-8000-000000000333");
+    still["media"]["stillRole"] = json!("freeze");
+    still["media"]["fileDuration"] = json!(0.04);
+    still["sourceStart"] = json!(2.5);
+    still["crop"] = json!({"x":0.,"y":0.,"width":0.5,"height":1.});
+    seq[1]["media"]["imagePath"] = json!("media/card.png");
+    seq.as_array_mut().unwrap().push(still);
+    fs::write(src.join("project.json"), data.to_string()).unwrap();
+    clip(&dst);
+    let mut project = finish(&dst, "屏幕", &[]).unwrap();
+    project.append(&src).unwrap();
+    let proxy = project.sources[2].video.clone();
+    assert!(!proxy.starts_with(&src) && !proxy.starts_with(&dst));
+    assert!(proxy.is_file());
+    project.save().unwrap();
+    drop(project);
+    assert!(!proxy.exists());
+    fs::remove_dir_all(src).unwrap();
+    let data: Value = serde_json::from_slice(&fs::read(dst.join("project.json")).unwrap()).unwrap();
+    assert_eq!(data["additionalSources"].as_array().unwrap().len(), 1);
+    let seq = &data["timeline"]["sourceSequence"]["segments"];
+    assert_eq!(seq[3]["media"]["fileDuration"], 0.04);
+    assert_eq!(seq[3]["media"]["stillRole"], "freeze");
+    for path in [
+        &seq[2]["media"]["path"],
+        &seq[2]["media"]["imagePath"],
+        &seq[3]["media"]["path"],
+    ] {
+        assert!(dst.join(path.as_str().unwrap()).is_file());
+    }
+    let loaded = Project::load(&dst).unwrap();
+    let frames = exported_frame_colors(&loaded, &tmp.path().join("stills.mp4"));
+    assert_eq!(frames.len(), 105);
+    assert!(
+        frames[82][1] > 220 && frames[82][0] < 30,
+        "{:?}",
+        frames[82]
+    );
+    assert!(
+        frames[97][0] > 220 && frames[97][2] < 30,
+        "{:?}",
+        frames[97]
+    );
+}
+
+#[test]
+fn swift_insert_appended_twice_has_distinct_clocks_but_preserves_splits() {
+    let tmp = tempdir().unwrap();
+    let src = create_package(tmp.path(), Some("source")).unwrap();
+    let dst = create_package(tmp.path(), Some("target")).unwrap();
+    let original = swift_insert_fixture(&src).to_string();
+    fs::write(src.join("project.json"), &original).unwrap();
+    let mut part = Project::load(&src).unwrap();
+    part.split(0.75).unwrap();
+    part.set_inserted_appearance(2, true, None).unwrap();
+    assert_ne!(part.segments[1].source, part.segments[2].source);
+    part.segments.push(part.segments[1].clone());
+    part.refresh_markers();
+    assert_eq!(part.markers.len(), 2);
+    part.save().unwrap();
+
+    clip(&dst);
+    let mut target = finish(&dst, "屏幕", &[]).unwrap();
+    target.append(&src).unwrap();
+    target.append(&src).unwrap();
+    let clock = |i: usize| {
+        target.sources[target.segments[i].source]
+            .inserted
+            .as_ref()
+            .unwrap()
+            .origin()
+    };
+    for first in [2, 6] {
+        assert_ne!(clock(first), INSERT_ID);
+        assert!(uuid::Uuid::parse_str(clock(first)).is_ok());
+        assert_eq!(clock(first), clock(first + 1));
+        assert_eq!(clock(first), clock(first + 2));
+    }
+    assert_ne!(clock(2), clock(6));
+    target.refresh_markers();
+    assert_eq!(target.markers.len(), 4);
+    assert_eq!(target.markers[0].id, target.markers[1].id);
+    assert_ne!(target.markers[0].id, target.markers[2].id);
+    target.rename_marker(0, "仅第一次追加".into());
+    assert_eq!(target.markers[1].name, "仅第一次追加");
+    assert_eq!(target.markers[2].name, "插入时钟");
+    let note = target.new_marker(2.5625, None, "新增".into());
+    let id = note.id;
+    target.put_marker(note);
+    let positions: Vec<_> = target
+        .markers
+        .iter()
+        .filter(|m| m.id == id)
+        .map(|m| m.time)
+        .collect();
+    assert_eq!(positions, [2.5625, 3.0625]);
+    target.save().unwrap();
+    assert_eq!(
+        fs::read_to_string(src.join("project.json")).unwrap(),
+        original
+    );
+    assert_eq!(Project::load(&dst).unwrap().markers, target.markers);
+    // Exercise Swift's clock projection without Linux's output-time hints.
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(target.manifest_path()).unwrap()).unwrap();
+    assert_eq!(data["recordingMarkers"].as_array().unwrap().len(), 3);
+    data.as_object_mut().unwrap().remove("dogscLinux");
+    fs::write(target.manifest_path(), data.to_string()).unwrap();
+    assert_eq!(Project::load(&dst).unwrap().markers, target.markers);
+}
+
+#[test]
+fn swift_insert_rejects_missing_external_and_unsupported_media_before_saving() {
+    let tmp = tempdir().unwrap();
+    let root = create_package(tmp.path(), None).unwrap();
+    let original = swift_insert_fixture(&root);
+    let outside = tmp.path().join("outside.mov");
+    fs::copy(root.join("media/插入.mp4"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("media/link.mov")).unwrap();
+    for (key, value) in [
+        ("path", json!(outside)),
+        ("path", json!("media/missing.mov")),
+        ("path", json!("media/link.mov")),
+        ("imagePath", json!("../outside.mov")),
+        ("fileDuration", json!(0.25)),
+        ("motionPath", json!("media/motion.html")),
+        ("soundPath", json!("media/sound.wav")),
+        ("screenAppearance", json!({"borderWidth":-1.})),
+        ("stillRole", json!("newEffect")),
+    ] {
+        let mut data = original.clone();
+        data["timeline"]["sourceSequence"]["segments"][1]["media"][key] = value;
+        let text = data.to_string();
+        fs::write(root.join("project.json"), &text).unwrap();
+        assert!(Project::load(&root).is_err(), "{key}");
+        assert!(!root.join("linux.json").exists());
+        assert_eq!(fs::read_to_string(root.join("project.json")).unwrap(), text);
+    }
+}
+
+#[test]
+fn source_marker_follows_repeated_trimmed_segments_and_saved_swift_anchor() {
+    let temp = tempdir().unwrap();
+    let root = create_package(temp.path(), Some("重复标记")).unwrap();
+    clip(&root);
+    let mut p = finish(&root, "整块屏幕", &[]).unwrap();
+    let mut repeat = p.segments[0].clone();
+    repeat.start = 0.25;
+    repeat.duration = 1.5;
+    repeat.speed = 2.;
+    p.segments.push(repeat);
+    p.split(0.5).unwrap();
+    let marker = p.new_marker(2.125, Some(0.875), " 二次出现 ".into());
+    let id = marker.id;
+    let i = p.put_marker(marker);
+    assert_eq!(i, 1);
+    assert_eq!(p.markers.len(), 2);
+    assert_eq!(p.markers[0].time, 0.5);
+    assert_eq!(p.markers[0].end(p.duration()), 1.375);
+    assert_eq!(p.markers[1].end(p.duration()), 2.75);
+    p.rename_marker(1, " 复核 ".into());
+    assert!(p
+        .markers
+        .iter()
+        .all(|m| m.id == id && m.number == 1 && m.label() == "复核"));
+    p.save().unwrap();
+    assert_eq!(p.markers, Project::load(&root).unwrap().markers);
+    let mut data: Value = serde_json::from_slice(&fs::read(p.manifest_path()).unwrap()).unwrap();
+    assert_eq!(data["recordingMarkers"].as_array().unwrap().len(), 1);
+    let mark = data["recordingMarkers"][0].as_object_mut().unwrap();
+    assert_eq!(mark["sourceTime"], 0.5);
+    mark.remove("linuxTimes");
+    mark.remove("linuxTime");
+    data.as_object_mut().unwrap().remove("dogscLinux");
+    fs::write(p.manifest_path(), data.to_string()).unwrap();
+    let mut from_swift = Project::load(&root).unwrap();
+    assert_eq!(from_swift.markers, p.markers);
+    from_swift.remove_marker(0);
+    assert!(from_swift.markers.is_empty());
+    p.delete(1).unwrap();
+    assert_eq!(p.markers.len(), 1);
+    assert_eq!(p.markers[0].time, 0.625);
+    assert_eq!(p.markers[0].id, id);
+    assert_eq!(p.markers[0].duration, Some(0.875));
 }

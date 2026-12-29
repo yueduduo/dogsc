@@ -6,6 +6,8 @@ mod assistant;
 mod controls;
 #[path = "Canvas/EditorCropAspect.rs"]
 mod crop;
+#[path = "Shell/EditorWorkspaceLayout.rs"]
+mod desktop;
 #[path = "../Export/GpuiExport.rs"]
 mod export_view;
 #[path = "../DesignSystem/GpuiInput.rs"]
@@ -229,20 +231,18 @@ fn open_editor_at(p: Project, at: f64, cx: &mut App) -> ProjectResult<()> {
     lock.try_lock()
         .map_err(|e| format!("无法独占工程，请先关闭其他剪辑台或 MCP 会话 · {e}"))?;
     let p = Project::load(&p.root)?;
-    let display = cx
-        .primary_display()
-        .map(|d| d.bounds().size)
-        .unwrap_or_else(|| size(px(1440.), px(900.)));
+    let desktop = desktop::current(cx);
+    let display = desktop.bounds.size;
     let layout = Layout::load(display);
     let target = layout.initial_size(display);
-    let bounds = Bounds::centered(None, target, cx);
+    let bounds = Bounds::centered_at(desktop.bounds.center(), target);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("dogsc".into()),
-            window_min_size: Some(layout::x11_min_size(display)),
+            window_min_size: Some(layout::physical_minimum(display, desktop.scale)),
             ..Default::default()
         },
         move |window, cx| {
@@ -370,6 +370,7 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        self.stop_export();
         true
     }
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -498,16 +499,20 @@ impl Workspace {
     }
     fn mcp(&mut self, client: u64, params: &serde_json::Value) -> ProjectResult<serde_json::Value> {
         use serde_json::json;
+        let mut details = json!({});
         match operation(&self.project, &self.revision, params)? {
             Operation::Read(mut value) => {
-                value["playhead"] = json!(self.position);
-                value["live"] = json!(true);
+                if let Some(info) = value.as_object_mut() {
+                    info.insert("playhead".into(), json!(self.position));
+                    info.insert("live".into(), json!(true));
+                }
                 return Ok(value);
             }
             _ if self.export.visible || self.prompt.is_some() || self.crop.is_some() => {
                 return Err("剪辑台正忙，请稍后重试".into())
             }
-            Operation::Replace(draft) => {
+            Operation::Replace(draft, result) => {
+                details = result;
                 if !self.edit(|p| {
                     *p = *draft;
                     Ok(())
@@ -528,9 +533,12 @@ impl Workspace {
             }
         }
         self.status = "已应用 MCP 修改 · Ctrl+Z 撤销".into();
-        Ok(
-            json!({"ok":true,"revision":self.revision,"outputDuration":self.project.duration(),"live":true,"saved":true}),
-        )
+        details["ok"] = json!(true);
+        details["revision"] = json!(self.revision);
+        details["outputDuration"] = json!(self.project.duration());
+        details["live"] = json!(true);
+        details["saved"] = json!(true);
+        Ok(details)
     }
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();

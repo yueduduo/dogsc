@@ -2,6 +2,8 @@
 //! UI state is local to a window. Media is copied only on insertion.
 use super::*;
 use crate::project::{Cue, Result as ProjectResult};
+#[path = "GpuiInsertedMediaInspector.rs"]
+mod inserted;
 #[path = "../Library/GpuiLibrary.rs"]
 pub(in crate::workspace) mod library;
 #[path = "GpuiSubtitleInspector.rs"]
@@ -22,6 +24,7 @@ use panel_layout::{slider_fraction, CanvasRect, MediaGrid, MoveTitle};
 
 #[derive(Default)]
 pub(super) struct InspectorState {
+    subtitle_review: subtitles::SubtitleReview,
     external: bool,
     files: Vec<PathBuf>,
     search: String,
@@ -925,8 +928,12 @@ impl Ui<'_, '_> {
                                 })
                                 .flex_1(),
                             ),
-                    )
-                    .child(self.section("clip-canvas", "画布", "layout", self.appearance(p)));
+                    );
+                if let Some(media) = &p.sources[s.source].inserted {
+                    body = body.child(self.inserted_controls(e, i, media));
+                }
+                body =
+                    body.child(self.section("clip-canvas", "画布", "layout", self.appearance(p)));
             }
             Tab::Style => body = body.child(self.appearance(p)),
             Tab::Sound => {

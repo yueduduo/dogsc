@@ -69,6 +69,37 @@ impl GlyphSize {
     }
 }
 
+// GPUI places each glyph in its own atlas cell. The Mac toolbar mixes
+// odd and even stroke extents; centring both on integer edges thickens
+// one side or drops a row. Align the ink, leaving the button hitbox alone.
+// Offsets are fractions of a backing pixel, independent of the density.
+fn atlas_offset(name: &str, size: i32) -> (f64, f64) {
+    let (x, y) = crate::icons::optical_offset(name, size, 2);
+    let half = 0.5;
+    let (dx, dy) = match (name, size) {
+        ("layers", 14) | ("panel-right", 12) | ("microphone", 13) => (-half, 0.),
+        ("more", 12) | ("shelf-ai", 16) => (0., half),
+        ("sun", 12) => (-0.125, 0.125),
+        ("trash", 12) => (-0.125, 0.25),
+        ("settings", 12) | ("dot-circle", 13) => (half, 0.),
+        ("fit-preview", 12) => (0.125, 0.),
+        ("shelf-subtitle", 16) => (half, half),
+        ("chevron-left", 10) => (0.375, 0.125),
+        ("subtitle-bold", 10) => (0.25, 0.125),
+        ("crop", 13) => (0.25, -0.25),
+        ("cursor", 12) => (0.25, -0.125),
+        ("scissors", 12) => (-0.25, 0.),
+        ("chevron-down", 7) => (0., 0.25),
+        ("chevron-down", 9) => (0., 0.125),
+        ("fit", 12) => (0., 0.125),
+        ("next", 10) => (0.75, 0.),
+        ("magnet", 12) => (-0.25, -0.25),
+        ("keyboard", 13) => (0., -0.25),
+        _ => (0., 0.),
+    };
+    (x * 2. + dx, y * 2. + dy)
+}
+
 // Render an alpha mask once per glyph, size and appearance. GPUI's atlas
 // stores straight-alpha BGRA. In particular, antialiased pixels should keep
 // the original ink colour even on a dark background.
@@ -87,15 +118,19 @@ fn raster(name: &str, dimensions: GlyphSize, color: u32, selected: bool) -> Arc<
                 draw_mark(&cr, size, iris);
             } else {
                 // Preserve the original half-device-pixel phase in the atlas.
-                let (dx, dy) = crate::icons::optical_offset(name, size as i32, 2);
-                crate::icons::draw_state(
-                    &cr,
-                    name,
-                    dx * 2. / scale,
-                    dy * 2. / scale,
-                    size,
-                    selected,
+                let (dx, dy) = atlas_offset(name, size as i32);
+                let (sx, sy) = match (name, size as i32) {
+                    ("chevron-left", 10) => (1.1, 1.1),
+                    ("fit", 12) => (1., 0.985),
+                    ("subtitle-bold", 10) => (0.94, 0.985),
+                    _ => (1., 1.),
+                };
+                cr.translate(
+                    dx / scale + size * (1. - sx) / 2.,
+                    dy / scale + size * (1. - sy) / 2.,
                 );
+                cr.scale(sx, sy);
+                crate::icons::draw_state(&cr, name, 0., 0., size, selected);
             }
         }
         let stride = mask.stride() as usize;

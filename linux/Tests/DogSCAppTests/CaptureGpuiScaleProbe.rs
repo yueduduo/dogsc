@@ -1,6 +1,9 @@
 //! Exercise the shipping recorder in Tools/check-gpui.sh's private X server.
 //! Coordinates passed to XTEST for desktop drags are always physical pixels.
-use dogsc::project::Project;
+use dogsc::{
+    capture::{CaptureCodec, CaptureResolution},
+    project::Project,
+};
 use std::{
     env,
     ffi::OsStr,
@@ -369,7 +372,35 @@ pub fn run(bin: &OsStr, scale: f32) {
     t.click(256, 28);
     bounded("menu", 358, 388);
     t.click(150, 124);
-    bounded("quality", 358, 373);
+    bounded("quality", 358, 451);
+    // Exercise the expandable block on both short and high-density displays.
+    // On 1.25× and 1.5×, also decode frames from a non-default master.
+    t.click(170, 171);
+    bounded("expanded quality", 358, 553);
+    t.click(125, 235);
+    bounded("selected 4K", 358, 451);
+    let (mut codec, x) = if scale == 1.25 {
+        (CaptureCodec::ProRes422, 272)
+    } else if scale == 1.5 {
+        (CaptureCodec::Hevc, 87)
+    } else {
+        (CaptureCodec::H264, 178)
+    };
+    if codec.encoder().is_err() {
+        codec = CaptureCodec::H264;
+    }
+    let limit = Instant::now() + Duration::from_secs(6);
+    loop {
+        let prefs: serde_json::Value =
+            serde_json::from_slice(&fs::read(config.join("recorder.json")).unwrap()).unwrap();
+        assert_eq!(prefs["encoding"]["captureResolutionLimit"], "最高 4K");
+        if prefs["encoding"]["captureCodec"] == codec.label() {
+            break;
+        }
+        assert!(Instant::now() < limit, "codec chooser failed at {scale}x");
+        t.click(x, 132);
+        wait(160);
+    }
     t.click(308, 90);
     t.panel("setup", 358, 102);
     t.click(308, 28);
@@ -402,6 +433,11 @@ pub fn run(bin: &OsStr, scale: f32) {
     t.snapshot("review");
     let root = folder.read_dir().unwrap().next().unwrap().unwrap().path();
     let project = Project::load(&root).unwrap();
+    assert_eq!(project.sources[0].encoding.codec, codec);
+    assert_eq!(
+        project.sources[0].encoding.resolution,
+        CaptureResolution::Uhd
+    );
     assert_eq!(
         (project.sources[0].width, project.sources[0].height),
         (320, 240)

@@ -5,6 +5,8 @@ mod animation;
 mod audio;
 #[path = "CameraOverlay.rs"]
 mod camera;
+#[path = "PreparedVideoCache.rs"]
+pub(crate) mod prepared;
 #[path = "ExportSettings.rs"]
 mod settings;
 pub use settings::VideoSettings;
@@ -92,7 +94,7 @@ struct Graph<'a> {
     layers: &'a Path,
     cancel: &'a AtomicBool,
     optical_progress: Option<&'a dyn Fn(f64)>,
-    decorations: HashMap<(i32, i32, u32, u32), usize>,
+    decorations: HashMap<(usize, i32, i32, u32, u32), usize>,
     cameras: HashMap<PathBuf, (u32, u32)>,
     camera_layers: HashMap<String, usize>,
     ffmpeg: Command,
@@ -113,22 +115,29 @@ struct Batch<'a> {
     mux_duration: f64,
 }
 
-fn batches(project: &Project, rate: u32) -> Vec<Batch<'_>> {
+fn batches<'a>(project: &'a Project, rate: u32, sections: Option<&'a [Segment]>) -> Vec<Batch<'a>> {
+    let segments = sections.unwrap_or(&project.segments);
+    let mut next_section = rate as f64 * 10.;
     let units = |time: f64| (time * rate as f64).round();
     let total = units(project.duration());
     let mut result = Vec::new();
     let (mut first, mut start, mut end, mut pixels) = (0, 0.0, 0.0, 0u64);
-    for (i, s) in project.segments.iter().enumerate() {
+    for (i, s) in segments.iter().enumerate() {
         end += s.length();
         let source = &project.sources[s.source];
         pixels += u64::from(source.width) * u64::from(source.height);
-        if i + 1 == project.segments.len()
-            || ((i + 1 - first >= 12 || pixels >= 12_000_000)
+        let boundary =
+            sections.is_some() && units(end) >= next_section && total - next_section >= rate as f64;
+        if boundary {
+            next_section += rate as f64 * 10.;
+        }
+        if i + 1 == segments.len()
+            || ((boundary || i + 1 - first >= 12 || pixels >= 12_000_000)
                 && units(end) > units(start)
                 && units(end) < total)
         {
             result.push(Batch {
-                segments: &project.segments[first..=i],
+                segments: &segments[first..=i],
                 start,
                 end,
                 mux_duration: (units(end) - units(start)) / rate as f64,
@@ -141,8 +150,16 @@ fn batches(project: &Project, rate: u32) -> Vec<Batch<'_>> {
     result
 }
 
-fn ffmpeg() -> Command {
-    let mut cmd = Command::new("ffmpeg");
+fn ffmpeg(background: bool) -> Command {
+    let mut cmd = if background {
+        // nice execs FFmpeg in place, so cancellation still kills and waits
+        // for the encoder directly. Do not trade UI latency for idle work.
+        let mut low = Command::new("nice");
+        low.args(["-n", "10", "ffmpeg"]);
+        low
+    } else {
+        Command::new("ffmpeg")
+    };
     cmd.args([
         "-nostdin",
         "-hide_banner",
@@ -183,7 +200,7 @@ impl<'a> Graph<'a> {
             decorations: HashMap::new(),
             cameras: HashMap::new(),
             camera_layers: HashMap::new(),
-            ffmpeg: ffmpeg(),
+            ffmpeg: ffmpeg(false),
             entries: vec![],
             streams: HashMap::new(),
             input_count: 0,
@@ -248,15 +265,23 @@ impl<'a> Graph<'a> {
 
     /// A reusable transparent cutout keeps the movie as the main overlay
     /// input, so a still can neither extend nor truncate the timeline.
-    fn decoration(&mut self, x: i32, y: i32, w: u32, h: u32) -> Result<Option<usize>, String> {
-        let scene = &self.project.scene;
+    fn decoration(
+        &mut self,
+        project: &Project,
+        source: usize,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+    ) -> Result<Option<usize>, String> {
+        let scene = &project.scene;
         if !scene.decorated() {
             return Ok(None);
         }
-        if let Some(&input) = self.decorations.get(&(x, y, w, h)) {
+        if let Some(&input) = self.decorations.get(&(source, x, y, w, h)) {
             return Ok(Some(input));
         }
-        let name = format!("scene-{x}-{y}-{w}-{h}.png");
+        let name = format!("scene-{source}-{x}-{y}-{w}-{h}.png");
         let path = self.work.join(&name);
         if !path.exists() {
             let (cw, ch) = (self.width as i32, self.height as i32);
@@ -268,7 +293,7 @@ impl<'a> Graph<'a> {
                 .as_ref()
                 .map(|file| {
                     gdk_pixbuf::Pixbuf::from_file_at_scale(
-                        self.project.root.join(file),
+                        project.root.join(file),
                         cw.max(ch),
                         cw.max(ch),
                         true,
@@ -278,8 +303,8 @@ impl<'a> Graph<'a> {
                 .transpose()?;
             let canvas = (0., 0., f64::from(cw), f64::from(ch));
             let screen = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
-            scene::paint_background(&cr, self.project, canvas, screen, image.as_ref());
-            scene::clip_screen(&cr, self.project, canvas, screen);
+            scene::paint_background(&cr, project, canvas, screen, image.as_ref());
+            scene::clip_screen(&cr, project, canvas, screen);
             cr.set_operator(cairo::Operator::Clear);
             cr.paint().map_err(|e| e.to_string())?;
             let mut file = File::create(path).map_err(|e| e.to_string())?;
@@ -288,7 +313,7 @@ impl<'a> Graph<'a> {
                 .map_err(|e| format!("写入画布 · {e}"))?;
         }
         let input = self.still(Path::new(&name));
-        self.decorations.insert((x, y, w, h), input);
+        self.decorations.insert((source, x, y, w, h), input);
         Ok(Some(input))
     }
 
@@ -432,12 +457,14 @@ impl<'a> Graph<'a> {
         first_frame: u64,
         frames: u64,
     ) -> Result<(), String> {
+        let styled = self.project.inserted_style(segment);
+        let project = styled.as_ref();
         let source = &self.project.sources[segment.source];
         valid_image_size(self.width, self.height)?;
         valid_image_size(source.width, source.height)?;
-        let scene = self.project.segment_scene(segment);
+        let scene = project.segment_scene(segment);
         let (_, screen) = scene::geometry_in_canvas(
-            self.project,
+            project,
             source,
             &scene,
             self.width as f64,
@@ -460,11 +487,11 @@ impl<'a> Graph<'a> {
         let (y, top, py, visible_h) = axis(screen.1, h, self.height);
         let fps = f64::from(self.fps);
         let moving = screen_motion::intersects(
-            self.project,
+            project,
             first_frame as f64 / fps,
             (first_frame + frames) as f64 / fps,
         );
-        let mut chain = if self.project.scene.has_optics() || moving {
+        let mut chain = if project.scene.has_optics() || moving {
             let plane = moving.then_some((f64::from(x), f64::from(y), f64::from(w), f64::from(h)));
             self.optical_screen(i, segment, first_frame, frames, (w, h), plane)?
         } else {
@@ -478,9 +505,9 @@ impl<'a> Graph<'a> {
                 ",pad={}:{}:{px}:{py}:0x{}",
                 self.width,
                 self.height,
-                self.project.background.trim_start_matches('#')
+                project.background.trim_start_matches('#')
             );
-            if let Some(layer) = self.decoration(x, y, w, h)? {
+            if let Some(layer) = self.decoration(project, segment.source, x, y, w, h)? {
                 self.entries.push(format!("{chain}[screen{i}]"));
                 chain = format!("[screen{i}][{layer}:v:0]overlay=x=0:y=0:repeatlast=1");
             }
@@ -630,6 +657,7 @@ fn encode(
     duration: f64,
     progress: &impl Fn(f64),
     cancel: &AtomicBool,
+    cache: Option<&prepared::Vault>,
 ) -> Result<(), String> {
     let errors = work.join("errors");
     let status = File::options()
@@ -647,7 +675,16 @@ fn encode(
         .spawn()
         .map_err(|e| format!("无法启动 FFmpeg · {e}"))?;
     let mut line = String::new();
+    let mut checked = std::time::Instant::now();
     loop {
+        if let Some(cache) = cache.filter(|_| checked.elapsed() >= Duration::from_secs(1)) {
+            checked = std::time::Instant::now();
+            if !cache.available(0) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("磁盘空间不足，后台预渲染已暂停".into());
+            }
+        }
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
@@ -688,7 +725,7 @@ pub fn export(
     progress: impl Fn(f64),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    render(project, output, options, progress, cancel, false)
+    render(project, output, options, &progress, cancel, Mode::Command)
 }
 
 /// Editor presets use the project's canvas ratio. Preserve the CLI's
@@ -700,22 +737,36 @@ pub(crate) fn export_editor(
     progress: impl Fn(f64),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    render(project, output, options, progress, cancel, true)
+    render(project, output, options, &progress, cancel, Mode::Editor)
+}
+
+enum Mode<'a> {
+    Command,
+    Editor,
+    Prepared(&'a prepared::Pass<'a>),
+    Soundtrack,
 }
 
 fn render(
     project: &Project,
     output: &Path,
     options: &ExportOptions,
-    progress: impl Fn(f64),
+    progress: &dyn Fn(f64),
     cancel: &AtomicBool,
-    editor_preset: bool,
+    mode: Mode<'_>,
 ) -> Result<(), String> {
+    let editor_preset = !matches!(mode, Mode::Command);
+    let pass = if let Mode::Prepared(pass) = mode {
+        Some(pass)
+    } else {
+        None
+    };
+    let background = pass.is_some_and(prepared::Pass::background);
     project.validate()?;
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消导出。".into());
     }
-    if output.symlink_metadata().is_ok() {
+    if !background && output.symlink_metadata().is_ok() {
         return Err(format!("文件已存在，无法覆盖 {}", output.display()));
     }
     if options.fps > 120
@@ -746,16 +797,25 @@ fn render(
         };
         (even(width * ratio), even(height * ratio))
     };
-    let effects = crate::interaction::layer(project)?;
+    let effects = if pass.is_none() {
+        crate::interaction::layer(project)?
+    } else {
+        None
+    };
     let effects_path = effects.as_ref().map(|layer| layer.path());
-    let mix_clips = effects.is_some() || project.audio_clips.iter().any(|clip| clip.volume > 0.0);
+    let mix_clips = pass.is_none()
+        && (effects.is_some() || project.audio_clips.iter().any(|clip| clip.volume > 0.0));
     let audio = mix_clips
-        || project.segments.iter().any(|s| {
-            tracks(project, s, &project.sources[s.source])
-                .next()
-                .is_some()
-        });
+        || pass.is_none()
+            && project.segments.iter().any(|s| {
+                tracks(project, s, &project.sources[s.source])
+                    .next()
+                    .is_some()
+            });
     if encoder.is_none() && !audio {
+        if matches!(mode, Mode::Soundtrack) {
+            return Ok(());
+        }
         return Err("当前时间线没有可导出的声音。".into());
     }
     let fps = if options.fps == 0 {
@@ -763,8 +823,16 @@ fn render(
     } else {
         options.fps
     };
-    let groups = batches(project, if encoder.is_some() { fps } else { 48000 });
-    let joining = groups.len() > 1;
+    let slices = pass.map(|_| prepared::sections(project, fps));
+    let groups = batches(
+        project,
+        if encoder.is_some() { fps } else { 48000 },
+        slices.as_deref(),
+    );
+    let mut fingerprint = pass
+        .and_then(|v| v.vault)
+        .and_then(|_| prepared::Fingerprint::new(project, options, fps));
+    let joining = pass.is_some() || groups.len() > 1;
     let duration = project.duration();
 
     // Keep file paths and captions out of the filter language. A script also
@@ -785,11 +853,31 @@ fn render(
         "output.m4a"
     };
     let mut list = String::from("ffconcat version 1.0\n");
-    let render_share = if joining { 0.96 } else { 1.0 };
+    let render_share = if background {
+        1.
+    } else if pass.is_some() {
+        0.9
+    } else if joining {
+        0.96
+    } else {
+        1.
+    };
     let aac = ["-c:a", "aac", "-b:a", "192k"];
     for (i, batch) in groups.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消导出。".into());
+        }
+        let part = format!("part{i}.mov");
+        if joining {
+            list += &format!("file {part}\nduration {:.9}\n", batch.mux_duration);
+        }
+        let path = work.join(&part);
+        let key = fingerprint.as_mut().and_then(|v| v.key(project, batch));
+        if let Some(pass) = pass {
+            if pass.reuse(key.as_deref(), batch, &path, cancel)? {
+                progress(render_share * batch.end / duration);
+                continue;
+            }
         }
         let layers = tempfile::Builder::new()
             .prefix("layers-")
@@ -804,6 +892,9 @@ fn render(
             layers.path(),
             cancel,
         );
+        if background {
+            graph.ffmpeg = ffmpeg(true);
+        }
         let length = batch.end - batch.start;
         let lens_share = if encoder.is_some()
             && (project.scene.has_optics()
@@ -875,8 +966,6 @@ fn render(
         }
         command.args(["-map_metadata", "-1", "-map_chapters", "-1"]);
         if joining {
-            let part = format!("part{i}.mov");
-            list += &format!("file {part}\nduration {:.9}\n", batch.mux_duration);
             command.arg(part);
         } else {
             command.args(["-movflags", "+faststart", target]);
@@ -887,15 +976,54 @@ fn render(
             length,
             &|f| report(lens_share + f * (1. - lens_share)),
             cancel,
+            pass.filter(|job| job.background())
+                .and_then(|job| job.vault),
         )?;
+        if let Some(pass) = pass {
+            // Do not publish a part if its source was replaced during encoding.
+            let current = fingerprint.as_mut().and_then(|v| v.key(project, batch));
+            pass.save(
+                key.as_deref().filter(|_| key == current),
+                batch,
+                &path,
+                cancel,
+            )?;
+        }
         if joining {
             report(1.0);
         }
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消导出。".into());
+    }
+    if background {
+        return Ok(());
+    }
     if joining {
+        // The video cache is independent of mic levels, music and effects.
+        // Generate one current AAC stream on the original, unsplit timeline.
+        let soundtrack = work.join("soundtrack.m4a");
+        let mut final_share = render_share;
+        if pass.is_some() {
+            final_share = 0.97;
+            render(
+                project,
+                &soundtrack,
+                &ExportOptions {
+                    codec: "aac".into(),
+                    ..options.clone()
+                },
+                &|p| progress(render_share + (final_share - render_share) * p),
+                cancel,
+                Mode::Soundtrack,
+            )?;
+        }
         fs::write(work.join("parts.ffconcat"), list).map_err(|e| e.to_string())?;
-        let mut mux = ffmpeg();
+        let mut mux = ffmpeg(false);
         mux.args(["-f", "concat", "-safe", "1", "-i", "parts.ffconcat"]);
+        if soundtrack.is_file() {
+            mux.args(["-i", "soundtrack.m4a"]);
+        }
         if mix_clips {
             let mut filters = String::from("[0:a:0]asetpts=N/SR/TB[audio]");
             audio::mix(project, effects_path, &mut mux, 1, &mut filters)?;
@@ -908,7 +1036,9 @@ fn render(
                 mux.args(["-tag:v", "hvc1"]);
             }
         }
-        if mix_clips {
+        if soundtrack.is_file() {
+            mux.args(["-map", "1:a:0", "-c:a", "copy"]);
+        } else if mix_clips {
             mux.args(["-map", "[mixed]"]).args(aac);
         } else if audio {
             mux.args(["-map", "0:a:0", "-af", "asetpts=N/SR/TB"])
@@ -919,9 +1049,13 @@ fn render(
             &mut mux,
             work,
             duration,
-            &|p| progress(render_share + (1.0 - render_share) * p),
+            &|p| progress(final_share + (1.0 - final_share) * p),
             cancel,
+            None,
         )?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消导出。".into());
     }
     // Atomic publication on the destination filesystem, even if another
     // job created the same filename while we were encoding.

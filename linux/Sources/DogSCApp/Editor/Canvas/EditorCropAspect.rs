@@ -53,7 +53,7 @@ impl Crop {
         let rect = p.segment_scene(segment).crop;
         let count = p.segments.iter().filter(|v| v.source == source).count();
         let pixels = [s.width as f64, s.height as f64];
-        let segment_only = segment.crop.is_some();
+        let segment_only = segment.crop.is_some() || s.inserted.is_some();
         let (w, h) = crate::scene::canvas_size(p);
         let follows = !segment_only
             && ((source == 0 && p.scene.aspect == "original")
@@ -67,7 +67,7 @@ impl Crop {
             aspect: 0,
             grid: true,
             preview: false,
-            choice: count > 1,
+            choice: count > 1 && s.inserted.is_none(),
             segment_only,
             follows,
             old_right,
@@ -269,8 +269,9 @@ impl Crop {
         } else {
             self.aligned()
         };
-        let mut changed =
-            current != rect || self.segment_only != p.segments[self.index].crop.is_some();
+        let mut changed = current != rect
+            || (p.sources[self.source].inserted.is_none()
+                && self.segment_only != p.segments[self.index].crop.is_some());
         if changed {
             p.segments[self.index].crop = self.segment_only.then_some(rect);
             if !self.segment_only {

@@ -6,6 +6,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 type Submit = Box<dyn FnOnce(&mut Workspace, String)>;
 pub(super) struct Prompt {
     label: String,
+    pub(super) marker: Option<usize>,
     submit: Submit,
     previous: Field,
 }
@@ -22,6 +23,7 @@ pub(super) struct Field {
     pub(super) marked: Option<Range<usize>>,
     painted: Rc<RefCell<Option<TextLayout>>>,
     anchor: Option<usize>,
+    inline: Option<ScrollHandle>,
 }
 fn byte(text: &str, units: usize) -> usize {
     let mut n = 0;
@@ -70,6 +72,15 @@ impl Field {
         self.marked = None
     }
     pub(super) fn insert(&mut self, range: Option<Range<usize>>, text: &str) -> Range<usize> {
+        // Pasted line breaks cannot create a second row in the marker strip.
+        // Keep the UTF-16 length unchanged while the IME owns a selection.
+        let single_line;
+        let text = if self.inline.is_some() && text.contains(['\r', '\n']) {
+            single_line = text.replace(['\r', '\n'], " ");
+            &single_line
+        } else {
+            text
+        };
         let r = range
             .map(|r| self.range(r))
             .or_else(|| self.marked.take())
@@ -204,6 +215,7 @@ impl Workspace {
         );
         self.prompt = Some(Prompt {
             label: label.into(),
+            marker: None,
             submit: Box::new(submit),
             previous,
         });
@@ -212,7 +224,21 @@ impl Workspace {
         self.focus.focus(window);
         cx.notify();
     }
-    fn finish_prompt(&mut self, save: bool) {
+    pub(super) fn prompt_marker(
+        &mut self,
+        index: usize,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        submit: impl FnOnce(&mut Self, String) + 'static,
+    ) {
+        self.prompt_text("标记名称", label, window, cx, submit);
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.marker = Some(index);
+            self.field.inline = Some(ScrollHandle::new());
+        }
+    }
+    pub(super) fn finish_prompt(&mut self, save: bool) {
         if let Some(p) = self.prompt.take() {
             let value = std::mem::replace(&mut self.field, p.previous).text;
             if save {
@@ -225,11 +251,12 @@ impl Workspace {
         let ctrl = key.modifiers.control || key.modifiers.platform;
         let f = &mut self.field;
         match key.key.as_str() {
+            "escape" | "enter" if f.inline.is_some() && f.marked.is_some() => return,
             "escape" => {
                 self.finish_prompt(false);
                 self.typing = false;
             }
-            "enter" if key.modifiers.shift => {
+            "enter" if key.modifiers.shift && f.inline.is_none() => {
                 f.insert(None, "\n");
             }
             "enter" if self.prompt.is_some() => self.finish_prompt(true),
@@ -290,6 +317,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> AnyElement {
         let c = palette(self.dark);
+        let inline = f.inline.is_some();
         let mut line = div()
             .id(id)
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {
@@ -301,11 +329,24 @@ impl Workspace {
             .relative()
             .cursor_text()
             .w_full()
-            .min_h(ui(21.))
-            .max_h(ui(105.))
-            .overflow_y_scroll()
-            .line_height(ui(18.))
-            .text_size(ui(12.))
+            .when(!inline, |d| {
+                d.min_h(ui(21.))
+                    .max_h(ui(105.))
+                    .overflow_y_scroll()
+                    .line_height(ui(18.))
+                    .text_size(ui(12.))
+            })
+            .when_some(f.inline.as_ref(), |d, scroll| {
+                d.h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .track_scroll(scroll)
+                    .whitespace_nowrap()
+                    .line_height(ui(11.5))
+                    .text_size(ui(8.25))
+                    .font_weight(FontWeight::MEDIUM)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseDownEvent, window, cx| {
@@ -369,31 +410,78 @@ impl Workspace {
         let caret = f.selection.is_empty().then_some(f.selection.start);
         let view = cx.entity();
         let focus = self.focus.clone();
-        let height = ui(15.);
-        line.child(text)
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        *saved.borrow_mut() = Some(layout.clone());
-                        if active {
-                            window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
-                            if let Some(at) = caret {
-                                let origin = layout.position_for_index(at).unwrap_or(bounds.origin);
-                                window.paint_quad(fill(
-                                    Bounds::new(origin, size(px(1.), height)),
-                                    rgb(c.blue),
-                                ));
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
+        let height = ui(if inline { 11. } else { 15. });
+        let scrolling = f.inline.clone();
+        // Center the text element itself. TextLayout maps carets from the
+        // element's left edge, even when glyph alignment is set to center.
+        let line = if inline {
+            line.child(
+                div()
+                    .flex_none()
+                    .min_w(relative(1.))
+                    .flex()
+                    .justify_center()
+                    .child(div().flex_none().px(px(1.)).child(text)),
             )
-            .into_any_element()
+        } else {
+            line.child(text)
+        };
+        line.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    *saved.borrow_mut() = Some(layout.clone());
+                    if active {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                        if let Some(at) = caret {
+                            let origin = layout.position_for_index(at).unwrap_or(bounds.origin);
+                            if let Some(scroll) = &scrolling {
+                                let viewport = scroll.bounds();
+                                let offset = scroll.offset();
+                                let edge = (viewport.right() - px(1.)).max(viewport.left());
+                                let dx = origin.x.clamp(viewport.left(), edge) - origin.x;
+                                let x = (offset.x + dx).clamp(-scroll.max_offset().width, px(0.));
+                                if (offset.x - x).abs() > px(0.1) {
+                                    scroll.set_offset(point(x, offset.y));
+                                    window.refresh();
+                                }
+                            }
+                            window.paint_quad(fill(
+                                Bounds::new(origin, size(px(1.), height)),
+                                rgb(c.blue),
+                            ));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .into_any_element()
     }
     pub(super) fn prompt_view(&self, cx: &Context<Self>) -> AnyElement {
+        if let Some(index) = self.prompt.as_ref().and_then(|p| p.marker) {
+            let Some(bounds) = self.timeline.marker_field_bounds(&self.project, index) else {
+                return div().into_any_element();
+            };
+            return div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .occlude()
+                .overflow_hidden()
+                // Save before the same press activates its new target.
+                .on_mouse_down_out(cx.listener(move |s, _, _, cx| {
+                    if s.prompt.as_ref().and_then(|p| p.marker) == Some(index) {
+                        s.finish_prompt(true);
+                        cx.notify();
+                    }
+                }))
+                .child(self.render_field("marker-input", &self.field, true, "", cx))
+                .into_any_element();
+        }
         let c = palette(self.dark);
         let mut actions = div().flex().justify_end().gap(ui(8.));
         for (name, save) in [("取消", false), ("确定", true)] {
@@ -455,11 +543,36 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
+    fn inline_marker_has_single_line_ime_selection_without_touching_the_composer() {
+        let prompt = Prompt {
+            label: "标记名称".into(),
+            marker: Some(1),
+            submit: Box::new(|_, _| {}),
+            previous: Field::at_end("助手\n草稿".into()),
+        };
+        let mut field = Field {
+            text: "标记 3".into(),
+            selection: 0.."标记 3".len(),
+            inline: Some(ScrollHandle::new()),
+            ..Default::default()
+        };
+        let range = field.insert(None, "镜头\n🐕");
+        assert_eq!(field.text, "镜头 🐕");
+        assert_eq!(field.utf16(&range), 0..5);
+        field.insert(Some(3..5), "二");
+        assert_eq!(field.text, "镜头 二");
+        let (draft, active) = composer(&field, true, Some(&prompt));
+        assert!(!active);
+        assert_eq!(draft.text, "助手\n草稿");
+        assert!(draft.inline.is_none());
+    }
+    #[test]
     fn modal_does_not_show_project_name_in_the_composer() {
         let mut previous = Field::default();
         previous.insert(None, "保留这段");
         let p = Prompt {
             label: "重命名".into(),
+            marker: None,
             submit: Box::new(|_, _| {}),
             previous,
         };

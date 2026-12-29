@@ -60,6 +60,7 @@ impl Workspace {
             }
         }
         let mut filmstrip = row(0.)
+            .relative()
             .h(ui(40.))
             .w_full()
             .mt(ui(12.))
@@ -72,29 +73,54 @@ impl Workspace {
             }
             filmstrip = filmstrip.child(tile);
         }
-        let opts = settings.options();
-        let (w, h) = dimensions(&self.project, &opts);
+        let duration = self.project.duration();
+        let prep = &self.export.preparation;
+        let enabled = Preparation::enabled();
+        if enabled {
+            if prep.rendered > 0. {
+                filmstrip = filmstrip.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .w(relative(prep.rendered as f32))
+                        .h(ui(3.))
+                        .bg(rgb(c.blue)),
+                );
+            }
+            for span in &prep.coverage {
+                filmstrip = filmstrip.child(
+                    div()
+                        .absolute()
+                        .left(relative((span.start / duration) as f32))
+                        .bottom_0()
+                        .w(relative(((span.end - span.start) / duration) as f32))
+                        .h(ui(3.))
+                        .bg(rgb(0x28b574)),
+                );
+            }
+        }
         let info = row(6.)
             .mt(ui(10.))
             .mb(ui(13.))
             .child(
                 col(3.)
-                    .child(txt("视频导出", 13., c.text).font_weight(FontWeight::MEDIUM))
-                    .child(txt(
-                        format!("{w} × {h} · {} fps · MP4", settings.frame_rate),
-                        11.5,
-                        c.muted,
-                    )),
+                    .child(txt("后台预渲染", 13., c.text).font_weight(FontWeight::MEDIUM))
+                    .child(txt(prep.status(duration), 11.5, c.muted)),
             )
             .child(div().flex_1())
-            .child(txt(
-                format!(
-                    "约 {}",
-                    bytes(estimate(&self.project, &opts, has_mix(&self.project)))
-                ),
-                11.5,
-                c.muted,
-            ));
+            .child(txt("所有项目共用", 11., c.muted))
+            .child(
+                toggle(enabled, c)
+                    .id("prepare-when-idle")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Err(e) = s.export.preparation.toggle() {
+                            s.status = format!("无法保存预渲染偏好 · {e}");
+                        }
+                        cx.notify();
+                    })),
+            );
         let mut rows = col(10.).py(ui(15.));
         for (title, choice) in [
             ("分辨率", Choice::Resolution),

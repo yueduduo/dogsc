@@ -131,65 +131,6 @@ fn pixel_span(start: f32, length: f32, scale: f32) -> (i16, u16) {
     )
 }
 
-/// Select the RandR output that contains the strip, then respect the
-/// desktop panel/dock insets reported by the X11 window manager.
-pub(super) fn work_area(
-    fallback: Bounds<Pixels>,
-    anchor: Point<Pixels>,
-    scale: f32,
-) -> Bounds<Pixels> {
-    use x11rb::protocol::randr;
-    let Ok((conn, screen)) = x11rb::connect(None) else {
-        return fallback;
-    };
-    let root = conn.setup().roots[screen].root;
-    let logical = |x: i32, y: i32, w: u32, h: u32| {
-        Bounds::new(
-            point(px(x as f32 / scale), px(y as f32 / scale)),
-            size(px(w as f32 / scale), px(h as f32 / scale)),
-        )
-    };
-    let mut area = fallback;
-    let focus = anchor + point(px(150.), px(24.));
-    if let Some(outputs) = randr::get_monitors(&conn, root, true)
-        .ok()
-        .and_then(|c| c.reply().ok())
-    {
-        if let Some(monitor) = outputs
-            .monitors
-            .into_iter()
-            .map(|m| logical(m.x.into(), m.y.into(), m.width.into(), m.height.into()))
-            .find(|b| b.contains(&focus))
-        {
-            area = monitor
-        }
-    }
-    let property = |name: &[u8], first: u32, count: u32| {
-        let key = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
-        if key == 0 {
-            return None;
-        }
-        let r = conn
-            .get_property(false, root, key, AtomEnum::CARDINAL, first, count)
-            .ok()?
-            .reply()
-            .ok()?;
-        r.value32().map(|v| v.collect::<Vec<u32>>())
-    };
-    let desk = property(b"_NET_CURRENT_DESKTOP", 0, 1)
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0);
-    if let Some(values) = property(b"_NET_WORKAREA", desk.saturating_mul(4), 4) {
-        if let [x, y, w, h] = values[..] {
-            let usable = area.intersect(&logical(x as i32, y as i32, w, h));
-            if usable.size.width > px(0.) && usable.size.height > px(0.) {
-                return usable;
-            }
-        }
-    }
-    area
-}
-
 /// Round the window and its margin independently, as GPUI's X11 resize
 /// does. All four completion states keep the same physical bottom-right.
 pub(super) fn position(

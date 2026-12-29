@@ -20,6 +20,10 @@ enum Tap {
     Resume,
     Folder,
     Option(usize),
+    Codec(CaptureCodec),
+    ExpandResolution,
+    Resolution(CaptureResolution),
+    CompactWindow,
     Adjust(usize),
     AcceptCamera,
     Script(usize),
@@ -64,7 +68,12 @@ fn grip(p: Palette) -> Div {
 impl Recorder {
     fn dispatch(&mut self, tap: Tap, w: &mut Window, cx: &mut Context<Self>) {
         match tap {
-            Tap::Cycle(d) => self.cycle(d),
+            Tap::Cycle(d) => {
+                self.cycle(d);
+                if self.page == Page::Quality {
+                    self.layout(w, cx);
+                }
+            }
             Tap::Adjust(index) => {
                 if let Some(cam) = &mut self.camera {
                     cam.adjust(index)
@@ -163,6 +172,33 @@ impl Recorder {
                 {
                     self.error(e.to_string(), w, cx)
                 }
+            }
+            Tap::Codec(codec) => {
+                if self.codec_support.is_none() {
+                    return;
+                }
+                if let Err(message) = codec.encoder() {
+                    self.error(message, w, cx);
+                    return;
+                }
+                self.prefs.encoding.codec = codec;
+                self.status.clear();
+                self.persist();
+                self.layout(w, cx);
+            }
+            Tap::ExpandResolution => {
+                self.resolution_open = !self.resolution_open;
+                self.layout(w, cx);
+            }
+            Tap::Resolution(limit) => {
+                self.prefs.encoding.resolution = limit;
+                self.resolution_open = false;
+                self.persist();
+                self.layout(w, cx);
+            }
+            Tap::CompactWindow => {
+                self.prefs.encoding.compact_window = !self.prefs.encoding.compact_window;
+                self.persist();
             }
             Tap::Option(i) => {
                 let s = &mut self.prefs;
@@ -339,11 +375,10 @@ impl Recorder {
                     .child(glyph("chevron-up", 9., p.muted))
                     .child(glyph("chevron-down", 9., p.muted)),
             )
-            .on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|s, e: &ScrollWheelEvent, w, cx| {
                 let dy = e.delta.pixel_delta(px(25.)).y;
                 if dy != px(0.) {
-                    s.cycle(if dy > px(0.) { -1 } else { 1 });
-                    cx.notify()
+                    s.dispatch(Tap::Cycle(if dy > px(0.) { -1 } else { 1 }), w, cx);
                 }
             }));
         let mut toolbar = self
@@ -556,10 +591,13 @@ impl Recorder {
                 }
             }
         }
+        let quality = self.page == Page::Quality;
+        let extra = if quality { self.quality_extra() } else { 0. };
         let mut rows = stack()
             .id("options")
-            .max_h(self.viewport(34. * items.len().clamp(1, 8) as f32))
-            .overflow_y_scroll();
+            .max_h(self.viewport(34. * items.len().clamp(1, 8) as f32 + extra))
+            .overflow_y_scroll()
+            .when(quality, |v| v.child(self.capture_quality(cx)));
         for (index, (icon, label, hint, tap)) in items.into_iter().enumerate() {
             let icon_view = div().size(px(16.)).flex_none().when(!icon.is_empty(), |v| {
                 v.child(glyph(

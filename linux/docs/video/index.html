@@ -41,7 +41,7 @@ footer{color:var(--muted);font-size:13px;line-height:1.7;margin-top:14px}#error{
 <p id="error" role="alert"></p>
 </nav></div>
 <article class="box"><div class="title"><h2 id="title"></h2><time id="range"></time></div>
-<p id="detail"></p><p id="note"></p>
+<p id="detail"></p><a id="ubuntu" hidden target="_blank" rel="noopener">与 Ubuntu 实拍并排查看 ↗</a><p id="note"></p>
 <div class="actions" style="margin-top:15px"><button id="back">上一处</button><button id="front">下一处</button><button id="replay">回放本段</button></div>
 </article>
 <footer>
@@ -54,7 +54,9 @@ footer{color:var(--muted);font-size:13px;line-height:1.7;margin-top:14px}#error{
 </div></main>
 <script src="frames.js"></script>
 <script src="pages.js"></script>
+<script src="comparisons.js"></script>
 <script>
+const captures=new Map(typeof comparisons==='undefined'?[]:Object.entries(comparisons).map(([id,[n]])=>[n,id]));
 const $=s=>document.getElementById(s), v=$('film'), count=frames.length, graph=$('graph');
 const stamp=i=>{let ms=Math.floor(frames[i][0]/1000);return [Math.floor(ms/60000),Math.floor(ms/1000)%60].map(n=>('0'+n).slice(-2)).join(':')+'.'+String(ms%1000).padStart(3,'0')};
 const find=(rows,value)=>{let lo=0,hi=rows.length;while(lo+1<hi){const mid=(lo+hi)>>1;if(rows[mid][0]<=value)lo=mid;else hi=mid}return lo};
@@ -92,7 +94,10 @@ function show(i){
         cards[current]?.el.classList.remove('active');current=index;
         const [start,name,detail,note]=entries[index],end=entries[index+1]?.[0]??count;
         $('title').textContent=name;$('range').textContent=stamp(start)+' – '+stamp(end-1);
-        $('detail').textContent=detail;$('note').textContent='Linux 对照　'+note;
+        $('detail').textContent=detail;$('note').textContent='移植初期记录　'+note;
+        const id=captures.get(start);
+        $('ubuntu').hidden=!id;
+        if(id)$('ubuntu').href='../../docs/preview.html?compare=1#'+id;
         const row=cards[index].el;row.classList.add('active');
         const pane=$('list'),rect=row.getBoundingClientRect(),bound=pane.getBoundingClientRect();
         if(rect.top<bound.top||rect.bottom>bound.bottom)pane.scrollTop+=rect.top-bound.top-bound.height*.42;
@@ -134,6 +139,10 @@ document.addEventListener('keydown',e=>{
     if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();go(frame+(e.key==='ArrowRight'?1:-1)*(e.shiftKey?60:1))}
 });
 function route(){go(Number(location.hash.slice(2)))}
-window.onhashchange=route;if(v.readyState>=1)route();else v.addEventListener('loadedmetadata',route,{once:true});
-show(0);
+window.onhashchange=route;
+if(v.readyState>=1)route();
+else{
+    show(Math.max(0,Math.min(count-1,Math.round(Number(location.hash.slice(2)))||0)));
+    v.addEventListener('loadedmetadata',route,{once:true});
+}
 </script></html>

@@ -31,10 +31,7 @@ fn restore_gap_expands_intervals_and_moves_existing_content_in_output_seconds() 
         end: 6.,
         text: "之后".into(),
     });
-    p.markers.push(Marker {
-        time: 2.,
-        name: "剪点".into(),
-    });
+    p.put_marker(p.new_marker(2., None, "剪点".into()));
     p.video_clips.push(crate::video::VideoClip {
         start: 1.,
         end: 3.,

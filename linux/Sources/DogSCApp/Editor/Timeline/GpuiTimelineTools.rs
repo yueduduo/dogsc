@@ -9,6 +9,8 @@ pub(super) enum Menu {
     Add,
     Tracks,
     Keys,
+    Markers,
+    Marker(usize),
     Voice,
 }
 
@@ -44,6 +46,98 @@ impl Workspace {
             }
         };
         match menu {
+            Menu::Markers => {
+                let mut rows = vec![
+                    Row::Item(format!("录制标记   {}", p.markers.len()), "", None),
+                    item(
+                        if markers::current(p, self.position).is_some() {
+                            "删除录制标记"
+                        } else {
+                            "添加录制标记"
+                        },
+                        "M",
+                        C::Mark,
+                        true,
+                    ),
+                    Row::Rule,
+                ];
+                if p.markers.is_empty() {
+                    rows.push(Row::Item("双击时间尺或按 M 添加标记".into(), "", None));
+                }
+                for (i, m) in p.markers.iter().enumerate() {
+                    let b = m.end(p.duration());
+                    let stamp = if b > m.time {
+                        format!("{}–{}", clock(m.time), clock(b))
+                    } else {
+                        clock(m.time)
+                    };
+                    rows.push(item(
+                        format!(
+                            "{}     {}",
+                            m.label().chars().take(26).collect::<String>(),
+                            stamp
+                        ),
+                        "",
+                        C::MarkerAction(marker_edit::Command::Select(i)),
+                        true,
+                    ));
+                }
+                if !p.markers.is_empty() {
+                    rows.push(Row::Rule);
+                    rows.push(item(
+                        "清除所有标记",
+                        "",
+                        C::MarkerAction(marker_edit::Command::Clear),
+                        true,
+                    ));
+                }
+                rows
+            }
+            Menu::Marker(i) if i < p.markers.len() => {
+                use marker_edit::Command as M;
+                let m = &p.markers[i];
+                let range = m.end(p.duration()) > m.time;
+                let mut rows = vec![
+                    item(
+                        format!("定位到 {}", m.label().chars().take(26).collect::<String>()),
+                        "",
+                        C::MarkerAction(M::Select(i)),
+                        true,
+                    ),
+                    item(
+                        if range {
+                            "收起为单点标记"
+                        } else {
+                            "展开为范围标记"
+                        },
+                        "Shift",
+                        C::MarkerAction(M::Range(i)),
+                        true,
+                    ),
+                ];
+                if range {
+                    rows.push(item(
+                        if self.controls.looping {
+                            "停止循环"
+                        } else {
+                            "循环播放此范围"
+                        },
+                        "",
+                        C::MarkerAction(M::Loop(i)),
+                        true,
+                    ));
+                    rows.push(item(
+                        "预渲染标记范围",
+                        "",
+                        C::MarkerAction(M::Preview(i)),
+                        t.preview.is_none(),
+                    ));
+                }
+                rows.push(Row::Rule);
+                rows.push(item("删除标记", "D", C::MarkerAction(M::Remove(i)), true));
+                rows.push(item("清除所有标记", "", C::MarkerAction(M::Clear), true));
+                rows
+            }
             Menu::Primary(i) if i < p.segments.len() => {
                 let start = main::start_of(p, i);
                 let end = start + p.segments[i].length();
@@ -250,6 +344,10 @@ impl Workspace {
                 ("前后移动 5 帧", "Shift+← / →"),
                 ("删除", "D"),
                 ("标记", "M"),
+                ("创建范围标记", "Alt 或 Shift+拖动标记"),
+                ("编辑标记名称", "双击标记"),
+                ("循环标记范围", "右键范围标记"),
+                ("时间线吸附", "N"),
                 ("删除前侧或后侧", "Q / W"),
                 ("剪切、复制、粘贴", "Ctrl+X / C / V"),
                 ("制作副本", "Ctrl+D"),
@@ -377,7 +475,7 @@ impl Workspace {
     }
 
     fn timeline_slider(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let fraction = (-self.timeline.view.span.log2() / 7.) as f32;
+        let fraction = (-self.timeline.view.span.log2() / View::MAX_LEVEL) as f32;
         let p = palette(self.dark);
         let measured = std::rc::Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let assign = measured.clone();
@@ -385,9 +483,10 @@ impl Workspace {
             let rect = measured.get();
             let value =
                 (f32::from(pos.x - rect.left()) / f32::from(rect.size.width).max(1.)).clamp(0., 1.);
-            e.timeline
-                .view
-                .zoom(value as f64 * 7., e.position / e.project.duration());
+            e.timeline.view.zoom(
+                value as f64 * View::MAX_LEVEL,
+                e.position / e.project.duration(),
+            );
         };
         let start = apply.clone();
         div()
@@ -539,14 +638,15 @@ impl Workspace {
             && source - clip.start > 1e-6
             && clip.start + clip.duration - source > 1e-6;
         let active = track(self.active);
-        let delete = t.multiple.as_ref().map_or_else(
-            || {
-                !t.locks.contains(&active)
-                    && (self.selected.is_some()
-                        || active == Track::Clip && self.project.segments.len() > 1)
-            },
-            |s| s.can_delete(&self.project, &t.locks),
-        );
+        let delete = t.markers.selected.is_some()
+            || t.multiple.as_ref().map_or_else(
+                || {
+                    !t.locks.contains(&active)
+                        && (self.selected.is_some()
+                            || active == Track::Clip && self.project.segments.len() > 1)
+                },
+                |s| s.can_delete(&self.project, &t.locks),
+            );
         let zoomed = t.view.span < 1.;
         let mut bar = div()
             .flex()
@@ -611,9 +711,10 @@ impl Workspace {
             .child(
                 button(
                     "bookmark-new-symbolic",
-                    "添加标记 · M",
-                    C::Mark,
-                    false,
+                    "录制标记 · 在播放头添加或移除 · M",
+                    C::Menu(Menu::Markers),
+                    markers::current(&self.project, self.position).is_some()
+                        || matches!(t.menu, Some((Menu::Markers, _))),
                     true,
                 )
                 .ml(ui(0.5)),
@@ -695,9 +796,15 @@ impl Workspace {
                         )),
                 )
                 .child(
-                    button("magnet", "按帧吸附", C::Snap, t.snap, true)
-                        .ml(ui(4.))
-                        .mr(ui(1.5)),
+                    button(
+                        "magnet",
+                        "吸附到片段、标记和播放头 · N",
+                        C::Snap,
+                        t.snap,
+                        true,
+                    )
+                    .ml(ui(4.))
+                    .mr(ui(1.5)),
                 )
                 .child(button(
                     "timeline-eye",
@@ -711,7 +818,7 @@ impl Workspace {
         bar.child(button(
             "fit",
             "显示整条时间线 · 双击缩放滑块",
-            C::Zoom(-7.),
+            C::Zoom(-View::MAX_LEVEL),
             false,
             zoomed,
         ))
@@ -719,7 +826,7 @@ impl Workspace {
             button(
                 "timeline-minus",
                 "缩小时间线 · Ctrl+向下滚轮",
-                C::Zoom(-0.5),
+                C::Zoom(-1.5_f64.log2()),
                 false,
                 zoomed,
             )
@@ -730,9 +837,9 @@ impl Workspace {
             button(
                 "timeline-plus",
                 "放大时间线 · Ctrl+向上滚轮",
-                C::Zoom(0.5),
+                C::Zoom(1.5_f64.log2()),
                 false,
-                t.view.span > 1. / 128.,
+                t.view.span > View::MIN_SPAN,
             )
             .mr(ui(1.)),
         )

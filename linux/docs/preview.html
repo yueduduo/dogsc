@@ -26,23 +26,42 @@ button[aria-current=true] span{color:#1765c8}
 footer{margin-top:13px;gap:6px}.controls{gap:3px}
 #count{min-width:62px;text-align:center;color:#657282;font-variant-numeric:tabular-nums}
 #source{margin-left:8px}#caption{color:#515f71;margin:5px 0 0}
+@media(min-width:821px){nav{max-height:calc(100dvh - 96px);overflow-y:auto;scrollbar-width:thin;position:sticky;top:14px}}
 @media(max-width:820px){main{width:calc(100% - 24px);padding:12px 0}.layout{display:flex;flex-direction:column;gap:10px;margin-top:12px}nav{flex-direction:row;overflow-x:auto;padding-bottom:4px}nav span{display:none}nav button{background:#e9edf3}.links{gap:10px}.controls{gap:0}#source{margin-left:4px}}
 @media(prefers-color-scheme:dark){:root{background:#16191e;color:#f4f5f8}#caption,#count,nav span{color:#b9c1ce}a,h1 b{color:#8fbfff}#stage,button:hover,nav button{background:#252a32}button[aria-current=true],button[aria-pressed=true]{color:#d5eaff;background:#224675}button[aria-current=true] span{color:#bbdcff}}
+
+#pair{display:grid;grid-template-columns:minmax(0,1fr)}
+#pair.side{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+#pair.side #stage:before,#mac h2{display:block;margin:0 0 6px;font-size:13px;font-weight:600;color:inherit}
+#pair.side #stage:before{content:"Ubuntu · GPUI"}
+#pair.side #stage{background:transparent;border-radius:0}
+#pair.side img,#mac video{width:100%;border-radius:10px}
+#mac video{display:block;aspect-ratio:3836/2160;background:#181b21;cursor:zoom-in}
+#mac video[hidden]{display:none}
+#mac h2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
+#mac p{font-size:13px}
+@media(max-width:940px){#pair.side{grid-template-columns:100%}}
 </style>
 <main>
 <header><h1><b>DogSC</b>Ubuntu 20.04 窗口实拍</h1><div class="links"><a href="compare.html">与 macOS 对照</a><a href="icons.html">59 个图标</a></div></header>
 <section class="layout">
 <nav aria-label="实拍页面"></nav>
 <div>
+<div id="pair">
+<section id="mac" hidden><h2><span id="topic"></span><a id="frame" target="_blank" rel="noopener">逐帧检查 ↗</a></h2>
+<video id="sample" muted playsinline preload="none" aria-label="本地视频画面" title="点击全屏查看原始画面"></video>
+<p id="context"></p></section>
 <div id="stage"><img id="shot" alt=""></div>
+</div>
 <footer>
 <div class="controls"><button id="prev" aria-label="上一张">←</button><span id="count"></span><button id="next" aria-label="下一张">→</button><strong id="title"></strong></div>
-<div class="controls"><button id="scale" aria-pressed="false">原始像素</button><a id="source">打开原图</a></div>
+<div class="controls"><button id="compare" aria-pressed="false" hidden>对照演示帧</button><button id="scale" aria-pressed="false">原始像素</button><a id="source">打开原图</a></div>
 </footer>
 <p id="caption" aria-live="polite"></p>
 </div>
 </section>
 </main>
+<script src="video/comparisons.js"></script>
 <script>
 const views=[
  ['editor','字幕剪辑','editor@2x','字幕列表、画布、样式检查器和时间线。按左右键切换实拍，点击画面可放大查看。'],
@@ -50,22 +69,73 @@ const views=[
  ['workflow','智能剪辑过程','assistant-workflow','测试工程的五次侧栏截图，依次为修改确认、操作记录、应用、预览和撤销。'],
  ['crop','片段裁切','crop@2x','在原片上拖动左上角，选择「仅这一段」。检查器显示原片像素边距和选区尺寸。'],
  ['preview','预览选区','crop-preview@2x','空格切换预览。Enter 确认，Esc 取消。裁切保留原片。'],
+ ['insert','插入素材','inserted-media@2x','插入主轨的素材可以全屏显示，也可以使用录屏外框。可为当前片段单独调整圆角、边框和阴影。'],
+ ['align','对齐语音','subtitle-alignment','先检查成片音频中的语音起止位置。点击一行定位到相应片段，确认后应用修改。'],
+ ['srt','双语字幕','subtitle-import','导入 SRT 时可以保留原始分行，或预览自动分行后的字幕与时间范围。'],
  ['wide','收起两侧','editor-wide@2x','暂时隐藏素材栏与检查器，保留时间线。按 Esc 回到原来的面板布局。'],
  ['focus','专注预览','editor-focused@2x','Ctrl+Shift+F 切换专注预览。播放控制和音量保留，退出时恢复编辑器外观。'],
  ['motion','动效','motion','选中贴图轨道，检查画面上的文字位置、时长及入场选项。'],
  ['multi','时间线多选','multi-select','主轨中蓝色选区可以一起移动、复制和删除。'],
+ ['markers','区间标记','marker-range','在时间尺上双击或按 M 添加标记。按住 Shift 拖出范围，拖动两端修改起止点，右键可循环播放所选区间。'],
+ ['rename','行内改名','marker-edit@2x','双击标记，直接在时间尺上输入。按 Enter 或点到外部保存，Esc 取消。标记宽度随显示区域改变，时间范围保留。'],
  ['panels','拖动面板','resized','左右面板宽度和时间线高度独立调节，双击分隔线可还原。'],
  ['compact','小窗口','compact-editor@2x','在 2 倍屏幕上将窗口缩小到 850 × 555 逻辑像素。'],
  ['large','4K 屏幕','layout-4k','在 4K 虚拟桌面上放大编辑器控件。'],
  ['dark','深色菜单','settings-dark@2x','菜单和文字跟随编辑器外观。'],
  ['tip','悬停提示','tooltip','把光标停在窗口最大化按钮，检查提示框的边缘和对比度。'],
  ['prefs','导出偏好','export-settings@2x','可将本工程的导出参数记为新项目默认值。'],
+ ['prepared','后台准备','export-prepared','12 秒测试片分两段准备。更改片尾字幕后，第一段仍可复用。磁盘空间不足时会转为普通导出。'],
  ['export','导出成片','export@2x','输出视频或仅导出音频，可在导出前核对尺寸、帧率、编码和文件位置。']
 ];
 const byId=id=>document.getElementById(id),stage=byId('stage'),shot=byId('shot'),nav=document.querySelector('nav');
-let current=0;
+let current=0,comparing=new URLSearchParams(location.search).has('compare'),loadFrames;
+const video=byId('sample'), compare=byId('compare');
+function reference(){
+ const record=comparisons[views[current][0]];
+ const enabled=Boolean(record&&comparing);
+ compare.hidden=!record;
+ compare.setAttribute('aria-pressed',String(enabled));
+ compare.textContent=enabled?'仅看 Ubuntu':'对照演示帧';
+ byId('mac').hidden=!enabled;
+ byId('pair').classList.toggle('side',enabled);
+ if(!enabled)return;
+ const [frame,title,caption]=record;
+ byId('topic').textContent='Mac · '+title;
+ byId('frame').href='../dist/reference/index.html#f'+frame;
+ byId('frame').textContent='逐帧检查 #'+frame+' ↗';
+ byId('context').textContent=caption;
+ video.hidden=true;
+ const missing=()=>{
+   video.hidden=true;
+   byId('context').textContent='请在含有本地视频和逐帧索引的工作区中打开。视频文件未随仓库发布。';
+ };
+ // Resolve the midpoint of a real presentation interval, including variable frame rates.
+ if(!loadFrames)loadFrames=new Promise((resolve,reject)=>{
+   const data=document.createElement('script');
+   data.src='../dist/reference/frames.js';
+   data.onload=()=>resolve(frames);
+   data.onerror=reject;
+   document.head.append(data);
+ });
+ loadFrames.then(times=>{
+   if(record!==comparisons[views[current][0]]||!comparing)return;
+   const t=(times[frame][0]+times[frame+1][0])*0.5e-6;
+   video.onerror=missing;
+   video.onseeked=()=>{if(Math.abs(video.currentTime-t)<0.01)video.hidden=false};
+   if(!video.src){
+     video.preload='auto';
+     video.src='../dist/reference/BV1xA2KztE8r-2160p60.mp4';
+   }
+   video.pause();
+   if(video.readyState>=2&&Math.abs(video.currentTime-t)<0.001)video.hidden=false;
+   else video.currentTime=t;
+ }).catch(missing);
+}
+compare.onclick=()=>{comparing=!comparing;scale(false);reference()};
+video.onclick=()=>video.requestFullscreen?.();
 function go(delta){location.hash=views[(current+delta+views.length)%views.length][0]}
 function scale(enabled){
+ if(enabled&&comparing){comparing=false;reference()}
  stage.classList.toggle('full',enabled);
  byId('scale').setAttribute('aria-pressed',String(enabled));
  byId('scale').textContent=enabled?'适应窗口':'原始像素';
@@ -82,6 +152,7 @@ function show(){
  Array.from(nav.children).forEach((el,i)=>el.setAttribute('aria-current',String(i===current)));
  if(nav.scrollWidth>nav.clientWidth)nav.children[current].scrollIntoView({block:'nearest',inline:'center'});
  scale(false);
+ reference();
 }
 views.forEach(([id,label],i)=>{
  const b=document.createElement('button'),n=document.createElement('span');

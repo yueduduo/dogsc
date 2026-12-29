@@ -1,5 +1,7 @@
 //! A normalized viewport keeps horizontal scrolling independent of project duration.
 use super::*;
+#[path = "EditorTimelineOverview.rs"]
+pub(crate) mod overview;
 #[path = "TimelinePreview.rs"]
 pub(crate) mod prerender;
 #[path = "TimelinePrimaryEditing.rs"]
@@ -148,7 +150,7 @@ impl View {
 
     pub(crate) fn zoom(&mut self, level: f64, focus: f64) {
         let anchor = ((focus - self.start) / self.span).clamp(0., 1.);
-        self.span = 2f64.powf(-level.clamp(0., 7.));
+        self.span = 2f64.powf(-level.clamp(0., Self::MAX_LEVEL));
         self.start = (focus - self.span * anchor).clamp(0., 1. - self.span);
     }
 
@@ -192,7 +194,7 @@ impl View {
     pub(crate) fn set_height(&mut self, tab: Tab, wanted: Option<f64>) {
         if let Some(i) = ROWS.iter().position(|r| r.0 == tab) {
             let (min, max) = if tab == Tab::Clip {
-                (34., 320.)
+                (27., 320.)
             } else {
                 (24., 150.)
             };
@@ -258,8 +260,9 @@ impl Drag {
         let (a, b) = self.range(p.duration());
         let i = self.index;
         if self.action == Action::Marker {
-            p.markers[i].time = a;
-            p.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+            let mut marker = p.markers[i].clone();
+            marker.time = a;
+            p.put_marker(marker);
             return Ok((a, None));
         }
         match self.tab {
@@ -383,7 +386,15 @@ fn paint_label(cr: &Context, layout: &pango::Layout, x: f64, mid: f64, width: f6
 
 fn glyph(cr: &Context, name: &str, cx: f64, cy: f64, size: f64, color: u32) {
     rgb(cr, color);
-    crate::icons::draw(cr, name, cx - size / 2., cy - size / 2., size);
+    let (_, scale) = cr.user_to_device_distance(0., 1.).unwrap_or((0., 1.));
+    let scale = scale * cr.target().device_scale().1;
+    let phase =
+        if scale >= 1.5 && matches!(name, "timeline-left" | "timeline-caption" | "timeline-zoom") {
+            0.25 / scale
+        } else {
+            0.
+        };
+    crate::icons::draw(cr, name, cx - size / 2., cy - size / 2. - phase, size);
 }
 
 fn duration_badge(seconds: f64) -> String {
@@ -541,6 +552,14 @@ fn ruler_stamp(t: f64) -> String {
     clock(t).trim_end_matches(".00").to_owned()
 }
 
+// At 4096× the ends of a long clip can exceed Cairo's fixed-point range.
+// Leave enough off-screen padding for corner radii and the two trim grips.
+fn visible_face(x: f64, length: f64, viewport: f64) -> (f64, f64) {
+    let left = x.clamp(-24., viewport + 24.);
+    let right = (x + length).clamp(left, viewport + 24.);
+    (left, right - left)
+}
+
 fn draw_ruler(cr: &Context, width: f64, ratio: f64, offset: f64, duration: f64, muted: u32) {
     let levels = ruler_levels(ratio);
     let primary = usize::from(levels[1].1 > levels[0].1);
@@ -552,6 +571,7 @@ fn draw_ruler(cr: &Context, width: f64, ratio: f64, offset: f64, duration: f64, 
         let pitch = step * 0.5 * ratio;
         let first = (offset / pitch).floor() as usize;
         let last = ((offset + width) / pitch + 1e-8).floor() as usize;
+        let mut next_label_x = 0.;
         for j in first..=last {
             let major = j % 2 == 0;
             let x = j as f64 * pitch - offset;
@@ -560,10 +580,31 @@ fn draw_ruler(cr: &Context, width: f64, ratio: f64, offset: f64, duration: f64, 
             cr.set_source_rgba(0.5, 0.52, 0.58, opacity * if major { 0.52 } else { 0.36 });
             let _ = cr.fill();
             if major && i == primary {
-                let stamp = label(cr, &ruler_stamp(j as f64 * step * 0.5), 10.5, true);
+                let time = j as f64 * step * 0.5;
+                let value = if step < 0.01 {
+                    let digits = if step < 0.001 { 4 } else { 3 };
+                    let ticks = 10_u64.pow(digits);
+                    let total = (time * ticks as f64).round() as u64;
+                    let secs = total / ticks;
+                    let part = total % ticks;
+                    format!(
+                        "{:02}:{:02}.{part:0width$}",
+                        secs / 60,
+                        secs % 60,
+                        width = digits as usize
+                    )
+                } else {
+                    ruler_stamp(time)
+                };
+                let stamp = label(cr, &value, 10.5, true);
                 let clearance = 11. * UNIT;
-                let right = end - clearance - stamp.pixel_size().0 as f64;
+                let text_width = f64::from(stamp.pixel_size().0);
+                let right = end - clearance - text_width;
                 let x = (x + clearance).min(right).max(-offset);
+                if x < next_label_x || x + text_width > width {
+                    continue;
+                }
+                next_label_x = x + text_width + clearance;
                 paint_label(cr, &stamp, x, RULER_HEIGHT * 0.5 + 0.75, 90. * UNIT, muted);
             }
         }
@@ -964,7 +1005,7 @@ impl Editor {
             {
                 if event.button() == 3 {
                     self.edit(time, |p| {
-                        p.markers.remove(i);
+                        p.remove_marker(i);
                         Ok(())
                     });
                     return;
@@ -1116,6 +1157,8 @@ impl Editor {
             cr,
             self.overview.allocated_height() as f64,
             true,
+            false,
+            false,
         );
     }
 
@@ -1175,18 +1218,23 @@ impl<'a> TimelinePaint<'a> {
         }
     }
 
-    pub(crate) fn draw_overview(&self, cr: &Context, h: f64, include_playhead: bool) {
+    pub(crate) fn draw_overview(
+        &self,
+        cr: &Context,
+        h: f64,
+        include_playhead: bool,
+        hovered: bool,
+        pressed: bool,
+    ) {
         let width = self.width;
         let left = self.view.left();
         let ratio = width / self.project.duration();
         let dark = self.dark;
-        let (ink, base, accent) = if dark {
-            (0xabb1bf, 0x41434c, 0x9aa4b2)
+        let (base, accent) = if dark {
+            (0x41434c, 0x9aa4b2)
         } else {
-            (0x868d98, 0xeeeeef, 0xa9abaf)
+            (0xeeeeef, 0xa9abaf)
         };
-        let name = label(cr, &crate::localization::text("全览"), 10.5, true);
-        paint_label(cr, &name, INSET, h * 0.5, left - 2. * INSET, ink);
         let band = 15. * UNIT;
         let y = (h - band) / 2.;
         fill(cr, (left, y, width, band), base, 3.);
@@ -1212,24 +1260,26 @@ impl<'a> TimelinePaint<'a> {
             mark(cue.start, cue.end, 0.75, 1.);
         }
         for s in &self.project.stickers {
-            mark(s.start, s.end, 0.75, 1.);
+            mark(s.start, s.end, 2.25, 1.);
+        }
+        for v in &self.project.video_clips {
+            mark(v.start, v.end, 2.25, 1.);
         }
         for z in &self.project.zooms {
-            mark(z.start, z.end, 8.5, 1.);
+            mark(z.start, z.end, 7.5, 1.);
         }
-        rounded(
-            cr,
-            (
-                left + self.view.start * width,
-                y,
-                self.view.span * width,
-                band,
-            ),
-            3.,
-        );
-        rgb(cr, ink);
-        cr.set_line_width(UNIT);
-        let _ = cr.stroke();
+        for motion in &self.project.screen_motions {
+            mark(motion.start, motion.end, 7.5, 1.);
+        }
+        for region in &self.project.masks {
+            mark(region.start, region.end, 7.5, 1.);
+        }
+        for sound in &self.project.audio_clips {
+            mark(sound.start, sound.end, 9., 1.);
+        }
+        self.view
+            .overview(width)
+            .draw(cr, left, h, dark, hovered, pressed);
         if include_playhead {
             playhead_line(cr, left + self.position * ratio, 0., y + band + 2.);
         }
@@ -1356,7 +1406,8 @@ impl<'a> TimelinePaint<'a> {
             let selected = self.picked(tab, i);
             let label_color = if selected { 0xffffff } else { ink };
             let gap = UNIT.min((length - UNIT) / 2.);
-            let face = (x + gap, mid - h / 2., length - 2. * gap, h);
+            let (start, size) = visible_face(x + gap, length - 2. * gap, width);
+            let face = (start, mid - h / 2., size, h);
             fill(cr, face, if selected { ACCENT } else { chip }, 6. * UNIT);
             if row.icon == "timeline-spark" && self.view.folded_motion {
                 return;
@@ -1537,8 +1588,9 @@ impl<'a> TimelinePaint<'a> {
                     s.contains((Tab::Clip, i))
                 });
             let radius = 6. * UNIT;
+            let (face_x, face_size) = visible_face(x, size, width);
             let _ = cr.save();
-            rounded(cr, (x, 0., size, band_height), radius);
+            rounded(cr, (face_x, 0., face_size, band_height), radius);
             cr.clip();
             rgb(cr, if dark { 0x434b59 } else { 0xc8d1dd });
             let _ = cr.paint();
@@ -1596,7 +1648,7 @@ impl<'a> TimelinePaint<'a> {
             film_badges(cr, x.max(0.), (x + size).min(width), i, clip.length());
             if active {
                 for (rim, color) in [(2.1, 0xffffff), (1.2, ACCENT)] {
-                    rounded(cr, (x, 0., size, band_height), radius);
+                    rounded(cr, (face_x, 0., face_size, band_height), radius);
                     cr.set_line_width(2. * rim * UNIT);
                     rgb(cr, color);
                     let _ = cr.stroke();
@@ -1604,13 +1656,13 @@ impl<'a> TimelinePaint<'a> {
             }
             let _ = cr.restore();
             if active && self.multiple.is_none_or(|s| s.len() == 1) {
-                grips(cr, x, size, band_height / 2., band_height, true);
+                grips(cr, face_x, face_size, band_height / 2., band_height, true);
             }
         }
         let _ = cr.restore();
         let _ = cr.restore();
         self.ruler_selection(cr, ratio, offset);
-        for m in &p.markers {
+        for m in p.markers.iter().filter(|_| include_playhead) {
             fill(
                 cr,
                 (m.time * ratio - offset - 4., 14., 8., 13.),
@@ -1627,12 +1679,8 @@ impl<'a> TimelinePaint<'a> {
                     .find(|r| r.tab == drag.tab)
                     .map_or((0., 0.), |r| (r.top.max(RULER_HEIGHT), r.top + r.height))
             };
-            cr.rectangle(
-                a * ratio - offset,
-                top + 2.,
-                ((b - a) * ratio).max(2.),
-                (bottom - top - 4.).max(0.),
-            );
+            let (x, size) = visible_face(a * ratio - offset, ((b - a) * ratio).max(2.), width);
+            cr.rectangle(x, top + 2., size, (bottom - top - 4.).max(0.));
             cr.set_source_rgba(0.1, 0.6, 0.96, 0.5);
             let _ = cr.fill_preserve();
             cr.set_line_width(2.);

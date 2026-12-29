@@ -47,7 +47,7 @@ pub(crate) mod video;
 use crate::export::{export, ExportOptions};
 #[cfg(test)]
 use crate::project::Source;
-use crate::project::{Cue, Marker, Mask, Project, Result, Sticker, Zoom};
+use crate::project::{Cue, Mask, Project, Result, Sticker, Zoom};
 use cairo::{Context, Format, ImageSurface};
 use gdk::prelude::GdkContextExt;
 use gdk_pixbuf::Pixbuf;
@@ -612,11 +612,7 @@ impl Editor {
     fn mark(&mut self) {
         let time = self.position;
         self.edit(time, |p| {
-            p.markers.push(Marker {
-                time,
-                name: format!("标记 {}", p.markers.len() + 1),
-            });
-            p.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+            p.put_marker(p.new_marker(time, None, String::new()));
             Ok(())
         });
     }

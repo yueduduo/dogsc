@@ -2,6 +2,9 @@
 //! main movie. Microphone and webcam stay independently editable.
 #[path = "RecordingQualityWarningMonitor.rs"]
 mod monitor;
+#[path = "NativeScreenRecording.rs"]
+mod native;
+pub use native::{CaptureCodec, CaptureEncoding, CaptureResolution};
 #[path = "WindowCapture.rs"]
 mod window;
 pub(crate) use monitor::microphone_level;
@@ -32,6 +35,7 @@ pub struct Capture {
     pub rect: Option<Rect>,
     pub window: Option<u32>,
     pub fps: u32,
+    pub encoding: CaptureEncoding,
     pub cursor: bool,
     pub clicks: bool,
     pub mic: Option<String>,
@@ -48,6 +52,7 @@ impl Default for Capture {
             rect: None,
             window: None,
             fps: 30,
+            encoding: Default::default(),
             cursor: true,
             clicks: true,
             mic: None,
@@ -285,12 +290,13 @@ fn validate(config: &Capture) -> Result<Option<Rect>, String> {
 mod pointer;
 use pointer::Pointer;
 
+type Outputs = Vec<(PathBuf, usize)>;
 fn command(
     config: &Capture,
     media: &Path,
     rect: Option<Rect>,
     epoch: f64,
-) -> (Command, Vec<(PathBuf, usize)>) {
+) -> Result<(Command, Outputs), String> {
     // A separate process group keeps Ctrl+C under CLI control. setpriv also
     // stops an orphaned recorder if its launching thread dies unexpectedly.
     let mut cmd = Command::new("setpriv");
@@ -376,7 +382,7 @@ fn command(
     let mic = config.mic.as_deref().map(&mut pulse);
     let system = config.system.as_deref().map(&mut pulse);
     let mut outputs = Vec::new();
-    let mut output = |name: &str, video: Option<&str>, audio: Option<&str>| {
+    let mut output = |name: &str, video: Option<&str>, audio: Option<&str>| -> Result<(), String> {
         let path = media.join(name);
         if let Some(id) = video {
             // Pad odd dimensions by one pixel, never read outside the selection.
@@ -393,28 +399,22 @@ fn command(
             if !beauty.is_empty() {
                 beauty.push(',');
             }
-            let filter =
-                format!("{mirror}{beauty}pad=ceil(iw/2)*2:ceil(ih/2)*2,fps={fps}:start_time=0");
-            cmd.args([
-                "-map",
-                id,
-                "-filter:v:0",
-                &filter,
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-tune",
-                "zerolatency",
-                "-crf",
-                "20",
-                "-pix_fmt",
-                "yuv420p",
-                "-g",
-                &(config.fps * 2).to_string(),
-                "-threads",
-                "4",
-            ]);
+            let master = screen.as_deref() == Some(id) || config.camera_only;
+            let encoding = if master {
+                config.encoding.for_target(config.window.is_some())
+            } else {
+                CaptureEncoding::default()
+            };
+            let scale = if master {
+                encoding.scale(rect)
+            } else {
+                String::new()
+            };
+            let filter = format!(
+                "{mirror}{beauty}pad=ceil(iw/2)*2:ceil(ih/2)*2,{scale}fps={fps}:start_time=0"
+            );
+            cmd.args(["-map", id, "-filter:v:0", &filter]);
+            encoding.configure(&mut cmd, config.fps)?;
         }
         if let Some(id) = audio {
             let filter =
@@ -437,30 +437,25 @@ fn command(
             ]);
         }
         // Completed fragments remain readable on an unexpected interruption.
-        cmd.args([
-            "-movflags",
-            "+frag_keyframe+empty_moov+default_base_moof",
-            "-frag_duration",
-            "2000000",
-        ])
-        .arg(&path);
+        cmd.args(native::MOV).arg(&path);
         outputs.push((
             path,
             usize::from(video.is_some()) + usize::from(audio.is_some()),
         ));
+        Ok(())
     };
     output(
         "screen-0001.mov",
         screen.as_deref().or(camera.as_deref()),
         system.as_deref(),
-    );
+    )?;
     if mic.is_some() {
-        output("microphone.m4a", None, mic.as_deref());
+        output("microphone.m4a", None, mic.as_deref())?;
     }
     if camera.is_some() && !config.camera_only {
-        output("camera-0001.mov", camera.as_deref(), None);
+        output("camera-0001.mov", camera.as_deref(), None)?;
     }
-    (cmd, outputs)
+    Ok((cmd, outputs))
 }
 
 pub struct Recorder {
@@ -486,6 +481,16 @@ impl Recorder {
             .transpose()
             .map_err(|e| format!("无法隔离录制窗口，请检查 XComposite 和目标窗口。{e}"))?;
         let rect = window.as_ref().map(window::Window::rect).or(rect);
+        config.encoding.codec.encoder()?;
+        if config.camera.is_some() && !config.camera_only {
+            CaptureCodec::H264.encoder()?;
+        }
+        if let Some((_, _, w, h)) = rect {
+            let (width, height) = config.encoding.dimensions(w, h);
+            if config.encoding.codec == CaptureCodec::Hevc && width.min(height) < 16 {
+                return Err("HEVC 录制宽高至少需要 16 像素，请扩大选区或改用 H.264。".into());
+            }
+        }
         // Keep stdin available for FFmpeg's interactive quit. The child
         // writes no stdout, so fd 1 can instead carry the raw-video reader.
         let (reader, writer) = if window.is_some() {
@@ -510,7 +515,7 @@ impl Recorder {
         } else {
             None
         };
-        let (mut cmd, outputs) = command(&config, &root.join("media"), rect, epoch);
+        let (mut cmd, outputs) = command(&config, &root.join("media"), rect, epoch)?;
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(reader)

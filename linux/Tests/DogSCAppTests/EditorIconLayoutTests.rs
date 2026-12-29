@@ -71,7 +71,7 @@ fn similarity(a: &Raster, b: &Raster, center: (i32, i32), radius: i32, offset: (
     best
 }
 
-pub(super) fn compare(p: &Pixbuf, tolerance: i32, max_offset: f64) {
+pub(super) fn compare(p: &Pixbuf, tolerance: i32, max_offset: f64, min_similarity: f64) {
     let reference = Pixbuf::from_file("../docs/images/editor.png").unwrap();
     let mac = Raster::new(&reference);
     let actual = Raster::new(p);
@@ -162,7 +162,10 @@ pub(super) fn compare(p: &Pixbuf, tolerance: i32, max_offset: f64) {
             shift.0.abs() <= max_offset && shift.1.abs() <= max_offset,
             "{name} moved {shift:?} physical pixels"
         );
-        assert!(score >= 0.92, "{name} silhouette mismatch: {score}");
+        assert!(
+            score >= min_similarity,
+            "{name} silhouette mismatch: {score}"
+        );
         report.push(serde_json::json!([
             name,
             x,

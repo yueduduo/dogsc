@@ -46,13 +46,18 @@ impl Workspace {
     }
     pub(super) fn toggle_play(&mut self) {
         self.playing = !self.playing;
-        self.seek(
-            if self.playing && self.position >= self.project.duration() {
-                0.
-            } else {
-                self.position
-            },
-        );
+        let mut at = self.position;
+        if self.playing {
+            let (a, b) = self
+                .timeline
+                .marker_loop(&self.project)
+                .filter(|_| self.controls.looping)
+                .unwrap_or((0., self.project.duration()));
+            if at < a || at >= b {
+                at = a;
+            }
+        }
+        self.seek(at);
     }
     pub(super) fn poll_player(&mut self, window: &mut Window) -> bool {
         if self.controls.rate != self.player.rate {
@@ -99,7 +104,21 @@ impl Workspace {
                 .iter()
                 .map(crate::project::Segment::length)
                 .sum::<f64>();
-            if end || at.is_some_and(|t| t >= clip.start + clip.duration - 1e-9) {
+            let boundary = end || at.is_some_and(|t| t >= clip.start + clip.duration - 1e-9);
+            let next = if boundary {
+                start + clip.length()
+            } else {
+                start
+                    + ((at.unwrap_or(clip.start) - clip.start) / clip.speed)
+                        .clamp(0., clip.length())
+            };
+            if let Some((a, _)) = self
+                .timeline
+                .marker_loop(&self.project)
+                .filter(|&(_, b)| self.controls.looping && next >= b - 1e-9)
+            {
+                self.seek(a);
+            } else if boundary {
                 if i + 1 < self.project.segments.len() {
                     self.seek(start + clip.length() + 1e-8)
                 } else if self.controls.looping {
@@ -108,8 +127,8 @@ impl Workspace {
                     self.playing = false;
                     self.seek(self.project.duration())
                 }
-            } else if let Some(t) = at {
-                self.position = start + ((t - clip.start) / clip.speed).clamp(0., clip.length());
+            } else {
+                self.position = next;
             }
         }
         let view_time = skim.unwrap_or(self.position);
@@ -257,6 +276,8 @@ impl Player {
     ) -> Option<Arc<RenderImage>> {
         let source = self.playback.frame(Role::Main)?;
         let (idx, stamp) = p.locate(t);
+        let styled = p.inserted_style(&p.segments[idx]);
+        let p = styled.as_ref();
         let src = &p.sources[p.segments[idx].source];
         let (cw, ch) = scene::canvas_size(p);
         let factor = f64::from(budget) / cw.max(ch);

@@ -158,20 +158,25 @@ impl Movement {
 impl Workspace {
     pub(super) fn update_group(&mut self, mut drag: Drag, x: f64) {
         let t = &mut self.timeline;
+        drag.delta = t.drag_delta(&self.project, drag, x, self.position);
         let Some(group) = &t.multiple else { return };
         if group.locked(&t.locks) {
             self.status = "所选片段包含锁定轨道，请先解锁。".into();
+            t.magnet.validate(&[]);
             t.projection = None;
             return;
         }
-        drag.delta = t.drag_time(&self.project, drag, x) - drag.press_time;
         let Some(movement) = Movement::resolve(&self.project, group, drag)
             .filter(|_| drag.delta.abs() * t.scale(&self.project) >= 3.)
         else {
+            t.magnet.validate(&[]);
             t.projection = None;
             self.status.clear();
             return;
         };
+        if let Movement::Offset(delta) = movement {
+            t.magnet.validate(&[drag.start + delta, drag.end + delta]);
+        }
         if t.projection
             .as_ref()
             .is_some_and(|preview| preview.movement == movement)
@@ -181,6 +186,7 @@ impl Workspace {
         let preview = movement.project(&self.project, group, drag);
         if let Err(message) = t.check_tracks(&self.project, &preview.project) {
             self.status = message;
+            t.magnet.validate(&[]);
             t.projection = None;
             return;
         }

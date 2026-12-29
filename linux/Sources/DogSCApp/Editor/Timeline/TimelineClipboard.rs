@@ -130,7 +130,11 @@ pub(crate) fn insert_clip(p: &mut Project, mut copied: Project, i: usize) -> Res
     let mut clip = copied.segments.remove(0);
     let source = &copied.sources[clip.source];
     // The user can undo an import between copy and paste.
-    clip.source = match p.sources.iter().position(|s| s.video == source.video) {
+    clip.source = match p
+        .sources
+        .iter()
+        .position(|s| s.video == source.video && s.inserted == source.inserted)
+    {
         Some(i) => i,
         None => {
             p.sources.push(source.clone());
@@ -177,7 +181,9 @@ pub(crate) fn insert_clip(p: &mut Project, mut copied: Project, i: usize) -> Res
         m.time += offset;
         p.markers.push(m);
     }
-    p.move_segment(p.segments.len() - 1, i + 1)
+    p.move_segment(p.segments.len() - 1, i + 1)?;
+    p.refresh_markers();
+    Ok(())
 }
 
 // Copy only portable properties. In particular, replacing a segment or

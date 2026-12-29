@@ -92,6 +92,7 @@ impl Editor {
                 revision = uuid::Uuid::new_v4().to_string();
                 last_edit = None;
             }
+            let mut details = json!({});
             match operation(&editor.project, &revision, params)? {
                 Operation::Read(mut result) => {
                     if let Some(info) = result.as_object_mut() {
@@ -106,7 +107,8 @@ impl Editor {
                 {
                     return Err("剪辑台正忙，请稍后重试".into());
                 }
-                Operation::Replace(draft) => {
+                Operation::Replace(draft, result) => {
+                    details = result;
                     editor.check_tracks(&draft)?;
                     let at = editor.position.min(draft.duration());
                     editor.pause();
@@ -126,9 +128,12 @@ impl Editor {
             editor.note("已应用 MCP 修改 · Ctrl+Z 撤销 · Ctrl+S 保存");
             revision = uuid::Uuid::new_v4().to_string();
             current = Rc::downgrade(&editor.project);
-            Ok(
-                json!({"ok":true,"revision":revision,"outputDuration":editor.project.duration(),"live":true,"saved":!editor.dirty()}),
-            )
+            details["ok"] = json!(true);
+            details["revision"] = json!(revision);
+            details["outputDuration"] = json!(editor.project.duration());
+            details["live"] = json!(true);
+            details["saved"] = json!(!editor.dirty());
+            Ok(details)
         });
         match listener {
             Ok(listener) => {

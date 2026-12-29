@@ -78,6 +78,9 @@ fn project() -> Project {
         end: 8.,
     });
     p.markers.push(Marker {
+        id: uuid::Uuid::new_v4(),
+        number: p.markers.len() + 1,
+        duration: None,
         name: "机位".into(),
         time: 9.,
     });

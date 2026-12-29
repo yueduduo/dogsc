@@ -26,7 +26,7 @@ impl Editor {
                 let at = mark.time;
                 self.list_item_in(
                     panel,
-                    &format!("{}    {}", clock(at), mark.name),
+                    &format!("{}    {}", clock(at), mark.label()),
                     false,
                     move |e| e.seek(at, false),
                 );

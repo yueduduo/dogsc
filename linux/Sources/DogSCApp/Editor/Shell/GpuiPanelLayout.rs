@@ -104,18 +104,7 @@ fn path() -> PathBuf {
 
 // GPUI 0.2.2 passes window_min_size straight through to WM_NORMAL_HINTS.
 // The X server expects physical pixels even when the viewport uses points.
-pub(super) fn x11_min_size(display: Size<Pixels>) -> Size<Pixels> {
-    use x11rb::connection::Connection;
-    let scale = x11rb::connect(None)
-        .ok()
-        .and_then(|(conn, index)| {
-            let screen = conn.setup().roots.get(index)?;
-            Some(f32::from(screen.width_in_pixels) / f32::from(display.width).max(1.))
-        })
-        .unwrap_or(1.);
-    physical_minimum(display, scale)
-}
-fn physical_minimum(display: Size<Pixels>, scale: f32) -> Size<Pixels> {
+pub(super) fn physical_minimum(display: Size<Pixels>, scale: f32) -> Size<Pixels> {
     let limit = |value: f32, bound: Pixels| px((value.min(f32::from(bound)) * scale).round());
     size(limit(600., display.width), limit(390., display.height))
 }

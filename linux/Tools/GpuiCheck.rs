@@ -613,7 +613,7 @@ fn main() {
             display.check_monitor_modes(&shot);
             display.check_crop(&project);
             if scale == 2 {
-                layout::compare(&shot, 1, 0.5)
+                layout::compare(&shot, 0, 0., 0.95)
             } else {
                 check_play(&shot);
                 display.mouse(21, 248, true);

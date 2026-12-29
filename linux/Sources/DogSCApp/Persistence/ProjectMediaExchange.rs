@@ -192,7 +192,35 @@ impl Project {
             if !other.show_camera {
                 source.camera = None;
             }
-            copy(&mut source.video)?;
+            if let Some(inserted) = &mut source.inserted {
+                // Copy original assets only. A generated still proxy has its
+                // own lifetime and never belongs in a project manifest.
+                copy(&mut inserted.movie)?;
+                if let Some(image) = &mut inserted.image {
+                    copy(image)?;
+                }
+                if let Some(style) = &mut inserted.style {
+                    let style = std::sync::Arc::make_mut(style);
+                    if let Some(path) = &mut style.scene.background_image {
+                        let mut image = crate::manifest::inside(
+                            &other.root,
+                            path.to_str().ok_or("独立背景图路径无效")?,
+                        )?;
+                        copy(&mut image)?;
+                        *path = image
+                            .strip_prefix(&root)
+                            .map_err(|e| e.to_string())?
+                            .to_owned();
+                        style.record["canvas"]["backgroundSource"]["relativePath"] =
+                            serde_json::json!(path);
+                    }
+                }
+                if inserted.proxy.is_none() {
+                    source.video.clone_from(&inserted.movie);
+                }
+            } else {
+                copy(&mut source.video)?;
+            }
             for path in [
                 &mut source.mic,
                 &mut source.system,
@@ -224,18 +252,42 @@ impl Project {
 
     pub(crate) fn join_timeline(&mut self, mut other: Project) {
         let offset = self.duration();
+        // An insert clock may span several source records after a style edit.
+        // Scope it to one import so a second append cannot link its markers.
+        let mut origins = std::collections::HashMap::new();
         // Preserve the old primary recording's framing (and that of legacy
         // sources inheriting it) on both project imports and recovered takes.
         for source in &mut other.sources {
             source.crop.get_or_insert(other.scene.crop);
+            if let Some(media) = &mut source.inserted {
+                let old = std::mem::take(&mut media.origin);
+                let fresh = origins
+                    .entry(old)
+                    .or_insert_with(|| Uuid::new_v4().to_string().to_uppercase());
+                media.origin.clone_from(fresh);
+                media.record["markerOriginID"] = serde_json::json!(media.origin);
+            }
         }
         for segment in &mut other.segments {
             segment.source += self.sources.len();
         }
         self.sources.extend(other.sources);
         self.segments.extend(other.segments);
+        // The same package may be appended twice. Allocate one fresh
+        // identity per incoming anchor, retaining all its occurrences.
+        let mut next = self
+            .markers
+            .iter()
+            .map(|m| m.number)
+            .max()
+            .unwrap_or_default();
+        let mut ids = std::collections::HashMap::new();
         for marker in &mut other.markers {
             marker.time += offset;
+            (marker.id, marker.number) = *ids.entry(marker.id).or_insert_with(|| {
+                next = next.saturating_add(1);
+                (uuid::Uuid::new_v4(), next)
+            });
         }
         self.markers.extend(other.markers);
         macro_rules! append_lane {

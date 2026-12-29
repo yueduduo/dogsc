@@ -6,24 +6,30 @@ use crate::{
         clipboard::{self, Selection},
         thumbnails::Thumbnails,
         timeline::{
-            at_time, lanes, primary_editing as main,
+            at_time, lanes, overview, primary_editing as main,
             selection::{Marquee, MultiSelection},
             Action, Drag, Lane, TimelinePaint, View, ACTION, EYE, INSET, LOCK, ROWS, RULER_HEIGHT,
         },
         Tab as Track,
     },
-    project::{Cue, Marker, Result as EditResult},
+    project::{Cue, Result as EditResult},
 };
 use std::cell::{Cell, RefCell};
 
 #[path = "GpuiTimelineActions.rs"]
 mod actions;
+#[path = "EditorTimelineMarkerEditing.rs"]
+mod marker_edit;
+#[path = "EditorTimelineRecordingMarkers.rs"]
+mod markers;
 #[path = "GpuiTimelineMedia.rs"]
 mod media;
 #[path = "TimelineReorderProjection.rs"]
 mod reorder;
 #[path = "GpuiTimelineSelection.rs"]
 mod selection;
+#[path = "EditorTimelineMagneticSnap.rs"]
+mod snapping;
 #[path = "EditorEffectTransfer.rs"]
 mod transfer;
 use transfer::Clipboard;
@@ -64,6 +70,7 @@ fn tab(track: Track) -> Tab {
 
 #[derive(Clone, Copy)]
 enum Gesture {
+    Marker(marker_edit::Press),
     Group(Drag),
     Pick {
         from: (f64, f64),
@@ -91,7 +98,7 @@ enum Gesture {
         ratio: f64,
     },
     Scrub,
-    Overview,
+    Overview(overview::Drag),
     Edit(Drag),
 }
 
@@ -99,6 +106,10 @@ enum Gesture {
 // moving playhead. An idle editor never allocates another atlas entry.
 #[derive(PartialEq)]
 struct FrameKey {
+    editing_marker: Option<usize>,
+    overview_hovered: bool,
+    overview_pressed: bool,
+    markers: markers::Display,
     revision: String,
     width: f32,
     height: f32,
@@ -139,6 +150,11 @@ struct ScrollBar {
 
 #[derive(Default)]
 pub(super) struct TimelineState {
+    overview_hover: Option<overview::Part>,
+    markers: markers::Display,
+    marker_edge: bool,
+    magnet: snapping::Magnet,
+    bypass: bool,
     multiple: Option<Arc<MultiSelection>>,
     projection: Option<reorder::Projection>,
     marquee: Option<Marquee>,
@@ -170,6 +186,7 @@ pub(super) struct TimelineState {
 
 impl TimelineState {
     pub(super) fn clear_selection(&mut self) {
+        self.markers = Default::default();
         self.multiple = None;
         self.marquee = None;
         self.projection = None;
@@ -225,11 +242,21 @@ impl TimelineState {
         self.view.pointer_time(p, x, self.width(), self.snap)
     }
 
+    fn scrub_time(&mut self, p: &Project, x: f64) -> f64 {
+        let raw = self.view.time(x, self.width(), p.duration());
+        let at = self.magnetic(p, raw, &[0.], None, None);
+        if self.snap && !self.bypass && self.magnet.target().is_none() {
+            self.time(p, x)
+        } else {
+            at
+        }
+    }
+
     fn drag_time(&self, p: &Project, drag: Drag, x: f64) -> f64 {
         if matches!(drag.action, Action::Speed(_)) {
             self.view.start * p.duration() + (x - self.view.left()) / self.scale(p)
         } else {
-            self.time(p, x)
+            self.view.time(x, self.width(), p.duration())
         }
     }
 
@@ -265,7 +292,7 @@ impl TimelineState {
 
     fn fitted_view(&self) -> View {
         let mut view = self.view;
-        let space = (self.height() - RULER_HEIGHT).max(34.);
+        let space = (self.height() - RULER_HEIGHT).max(27.);
         for (lane, _, _) in ROWS {
             let wanted = view.height(lane);
             if wanted > space {
@@ -366,8 +393,14 @@ fn toggle(items: &mut Vec<Track>, item: Track) {
 impl Workspace {
     fn timeline_surface(&self, bounds: Bounds<Pixels>, dpi: f32) -> Option<Arc<RenderImage>> {
         let t = &self.timeline;
-        t.bounds.set(bounds);
         let zoom = t.magnification() as f32;
+        let mut body = bounds;
+        if !self.project.markers.is_empty() {
+            let extra = px(markers::HEIGHT as f32 * zoom);
+            body.origin.y += extra;
+            body.size.height -= extra;
+        }
+        t.bounds.set(body);
         let width = f32::from(bounds.size.width) / zoom;
         let height = f32::from(bounds.size.height) / zoom;
         if width <= 0. || height <= OVERVIEW as f32 {
@@ -379,7 +412,12 @@ impl Workspace {
         let mut cache = t.tiles.borrow_mut();
         let tiles = cache.get_or_insert_with(Thumbnails::new);
         let changed = tiles.poll();
+        let editing_marker = self.prompt.as_ref().and_then(|p| p.marker);
         let key = (!matches!(t.gesture, Some(Gesture::Edit(_)))).then(|| FrameKey {
+            editing_marker,
+            overview_hovered: t.overview_hover.is_some(),
+            overview_pressed: matches!(t.gesture, Some(Gesture::Overview(_))),
+            markers: t.markers,
             revision: self.revision.clone(),
             width,
             height,
@@ -410,6 +448,10 @@ impl Workspace {
         surface.set_device_scale(dpi as f64, dpi as f64);
         {
             let cr = cairo::Context::new(&surface).ok()?;
+            if !self.project.markers.is_empty() {
+                t.draw_markers(&cr, &self.project, self.dark, editing_marker);
+                cr.translate(0., markers::HEIGHT);
+            }
             let scene = TimelinePaint {
                 project: t.projection.as_ref().map_or(&self.project, |p| &p.project),
                 multiple: t.visible_selection().map(Arc::as_ref),
@@ -453,7 +495,13 @@ impl Workspace {
                 0.,
             );
             crate::editor::fill(&cr, (0., 0., width as f64, 0.6), palette.line, 0.);
-            scene.draw_overview(&cr, OVERVIEW, false);
+            scene.draw_overview(
+                &cr,
+                OVERVIEW,
+                false,
+                t.overview_hover.is_some(),
+                matches!(t.gesture, Some(Gesture::Overview(_))),
+            );
         }
         let bytes = surface.take_data().ok()?;
         let frame = image::RgbaImage::from_raw(w as u32, h as u32, bytes.to_vec())?;
@@ -481,11 +529,20 @@ impl Workspace {
         if let Some(rest) = t.skim.map(x).filter(|p| (0.0..=t.width()).contains(p)) {
             line(window, left + rest, 5., height - 5., 0x798293);
         }
+        if let Some(at) = t
+            .magnet
+            .target()
+            .map(x)
+            .filter(|p| (0.0..=t.width()).contains(p))
+        {
+            line(window, left + at, 0., height, 0x1aabd2);
+        }
+        let inset = if view.span >= 0.9999 { 0. } else { 3. };
         line(
             window,
             left + self.position / duration * t.width(),
-            height,
-            OVERVIEW - 3.,
+            height + inset,
+            OVERVIEW - 3. - inset,
             0x0954b8,
         );
         let at = x(self.position);
@@ -548,6 +605,11 @@ impl Workspace {
         self.poll_timeline_media(window);
         self.timeline.ui_scale = Some(self.layout.zoom);
         if self.timeline.gesture_revision != self.revision {
+            // An external edit may replace the same index with another
+            // marker while its inline field owns the keyboard.
+            if self.prompt.as_ref().is_some_and(|p| p.marker.is_some()) {
+                self.finish_prompt(false);
+            }
             self.timeline.gesture = None;
             self.timeline.marquee = None;
             self.timeline.projection = None;
@@ -585,12 +647,42 @@ impl Workspace {
                 |b| b.cursor(CursorStyle::ResizeRow),
             )
             .on_any_mouse_down(cx.listener(Self::track_down))
+            .when_some(self.timeline.overview_hover, |b, part| {
+                use overview::Part::*;
+                let drag = match self.timeline.gesture {
+                    Some(Gesture::Overview(d)) => Some(d),
+                    _ => None,
+                };
+                if drag.is_some_and(|d| d.seek) {
+                    b.cursor_pointer()
+                } else if matches!(drag.map_or(part, |d| d.part), Leading | Trailing) {
+                    b.cursor(CursorStyle::ResizeLeftRight)
+                } else if drag.is_some() {
+                    b.cursor(CursorStyle::ClosedHand)
+                } else if self.timeline.view.span >= 0.9999 {
+                    b.cursor_pointer()
+                } else {
+                    b.cursor(CursorStyle::OpenHand)
+                }
+            })
+            .when(self.timeline.markers.hovered.is_some(), |b| {
+                b.cursor(if self.timeline.marker_edge {
+                    CursorStyle::ResizeLeftRight
+                } else if matches!(self.timeline.gesture, Some(Gesture::Marker(_))) {
+                    CursorStyle::ClosedHand
+                } else {
+                    CursorStyle::OpenHand
+                })
+            })
             .on_mouse_move(cx.listener(Self::track_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::track_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::track_up))
             .on_scroll_wheel(cx.listener(Self::track_scroll))
             .on_hover(cx.listener(|this, entered: &bool, _, cx| {
-                if !entered && this.timeline.skim.take().is_some() {
+                if !entered {
+                    this.timeline.overview_hover = None;
+                    this.timeline.markers.hovered = None;
+                    this.timeline.skim = None;
                     cx.notify();
                 }
             }))
@@ -619,8 +711,8 @@ impl Workspace {
         let rows = t.rows(&self.project, self.active);
         let limit = t.scroll_limit(&rows);
         if ev.modifiers.control || ev.modifiers.platform {
-            let focus = t.time(&self.project, t.local(ev.position).0) / self.project.duration();
-            t.zoom(dy / 80., focus);
+            let focus = t.view.time(t.local(ev.position).0, t.width(), 1.);
+            t.zoom(dy / 32. * 1.24_f64.log2(), focus);
         } else if limit > 0. && dy.abs() > dx.abs() && !ev.modifiers.shift {
             t.scroll.set((t.scroll.get() - dy).clamp(0., limit));
         } else {
@@ -650,9 +742,27 @@ impl Workspace {
         let right = ev.button == MouseButton::Right;
         let t = &mut self.timeline;
         let (x, y) = t.local(ev.position);
+        t.magnet = Default::default();
+        t.markers.draft = None;
+        if let Some(i) = t.marker_hit(&self.project, x, y) {
+            let at = t.view.time(x, t.width(), self.project.duration());
+            self.begin_marker(i, at, ev, window, cx);
+            return;
+        }
+        if y < 0. && right {
+            t.menu = Some((Menu::Markers, ev.position));
+            return;
+        }
         if y >= t.height() {
-            if !right {
-                t.gesture = Some(Gesture::Overview);
+            if !right && ev.click_count >= 2 {
+                t.view.zoom(0., 0.);
+            } else if !right && x >= t.view.left() - 1. {
+                let drag = t.view.overview(t.width()).press(
+                    x,
+                    t.view.left(),
+                    ev.modifiers.alt || ev.modifiers.shift,
+                );
+                t.gesture = Some(Gesture::Overview(drag));
                 self.track_update(x, y);
             }
             return;
@@ -726,38 +836,13 @@ impl Workspace {
             t.gesture = Some(Gesture::Pan(x, t.view.start));
             return;
         }
-        let at = t.time(&self.project, x);
+        let mut at = t.view.time(x, t.width(), self.project.duration());
         let scale = t.scale(&self.project);
         let ctrl = ev.modifiers.control || ev.modifiers.platform;
         let shift = ev.modifiers.shift;
-        if y < RULER_HEIGHT {
-            if let Some((index, marker)) = self
-                .project
-                .markers
-                .iter()
-                .enumerate()
-                .find(|(_, m)| (m.time - at).abs() * scale <= 6.)
-            {
-                if right {
-                    self.edit(|p| {
-                        p.markers.remove(index);
-                        Ok(())
-                    });
-                } else {
-                    let time = marker.time;
-                    t.gesture = Some(Gesture::Edit(Drag {
-                        index,
-                        tab: Track::Clip,
-                        action: Action::Marker,
-                        start: time,
-                        end: time,
-                        press_time: at,
-                        delta: 0.,
-                    }));
-                    self.seek(time);
-                }
-                return;
-            }
+        t.bypass = ctrl || shift || ev.modifiers.alt;
+        if y < RULER_HEIGHT && !right {
+            at = t.scrub_time(&self.project, x);
         }
         if right {
             if let Some(row) = row.filter(|_| x <= left + t.width()) {
@@ -773,7 +858,7 @@ impl Workspace {
             }
             return;
         }
-        if self.timeline.tool == 1 || ev.modifiers.alt {
+        if (self.timeline.tool == 1 || ev.modifiers.alt) && y >= RULER_HEIGHT {
             self.seek(at);
             self.timeline_split();
             return;
@@ -801,6 +886,7 @@ impl Workspace {
             self.seek(at);
             if ev.click_count >= 2 && y < RULER_HEIGHT {
                 self.timeline_mark();
+                self.timeline.magnet = Default::default();
             } else {
                 self.timeline.gesture = Some(Gesture::Scrub);
             }
@@ -879,6 +965,7 @@ impl Workspace {
     fn track_update(&mut self, x: f64, y: f64) {
         let t = &mut self.timeline;
         match t.gesture {
+            Some(Gesture::Marker(press)) => press.update(t, &self.project, x, self.position),
             Some(Gesture::Pick {
                 from,
                 at,
@@ -933,20 +1020,17 @@ impl Workspace {
                 t.view.start =
                     (start + (origin - x) / t.width() * t.view.span).clamp(0., 1. - t.view.span);
             }
-            Some(Gesture::Overview) => {
-                let center = ((x - t.view.left()) / t.width()).clamp(0., 1.);
-                if t.view.span >= 1. {
-                    self.seek(center * self.project.duration());
-                } else {
-                    t.view.start = (center - t.view.span / 2.).clamp(0., 1. - t.view.span);
+            Some(Gesture::Overview(gesture)) => {
+                if let Some(fraction) = gesture.update(&mut t.view, x) {
+                    self.seek(fraction * self.project.duration());
                 }
             }
             Some(Gesture::Scrub) => {
-                let at = t.time(&self.project, x);
+                let at = t.scrub_time(&self.project, x);
                 self.seek(at);
             }
             Some(Gesture::Edit(mut drag)) => {
-                drag.delta = t.drag_time(&self.project, drag, x) - drag.press_time;
+                drag.delta = t.drag_delta(&self.project, drag, x, self.position);
                 t.gesture = Some(Gesture::Edit(drag));
                 let (start, end) = drag.range(self.project.duration());
                 self.status = format!(
@@ -964,13 +1048,29 @@ impl Workspace {
         let t = &mut self.timeline;
         let (x, y) = t.local(ev.position);
         if ev.dragging() {
+            t.bypass = ev.modifiers.control
+                || ev.modifiers.platform
+                || (ev.modifiers.shift || ev.modifiers.alt)
+                    && !matches!(t.gesture,Some(Gesture::Marker(p)) if p.option);
             self.track_update(x, y);
         } else {
+            t.overview_hover = (y >= t.height() && x >= t.view.left() - 1.)
+                .then(|| t.view.overview(t.width()).part(x));
+            t.markers.hovered = t.marker_hit(&self.project, x, y);
+            t.marker_edge = t.markers.hovered.is_some_and(|i| {
+                let m = &self.project.markers[i];
+                let end = m.end(self.project.duration());
+                let at = t.view.time(x, t.width(), self.project.duration());
+                ev.modifiers.alt
+                    || ev.modifiers.shift
+                    || end > m.time && (at - m.time).min(end - at) * t.scale(&self.project) <= 4.5
+            });
             t.resizing = t
                 .resize_edge(&t.rows(&self.project, self.active), x, y)
                 .is_some();
-            t.skim = (x >= t.view.left() && x < t.view.left() + t.width() && y < t.height())
-                .then(|| t.time(&self.project, x));
+            t.skim =
+                (x >= t.view.left() && x < t.view.left() + t.width() && y >= 0. && y < t.height())
+                    .then(|| t.time(&self.project, x));
         }
         cx.notify();
     }
@@ -986,9 +1086,19 @@ impl Workspace {
         }
         cx.notify();
         let (x, y) = self.timeline.local(ev.position);
+        self.timeline.bypass = ev.modifiers.control
+            || ev.modifiers.platform
+            || (ev.modifiers.shift || ev.modifiers.alt)
+                && !matches!(self.timeline.gesture,Some(Gesture::Marker(p)) if p.option);
         self.track_update(x, y);
+        self.timeline.magnet = Default::default();
+        self.timeline.bypass = false;
         self.timeline.resizing = false;
         let drag = match self.timeline.gesture.take() {
+            Some(Gesture::Marker(press)) => {
+                self.finish_marker(press);
+                return;
+            }
             Some(Gesture::Group(_)) => {
                 self.commit_group();
                 return;

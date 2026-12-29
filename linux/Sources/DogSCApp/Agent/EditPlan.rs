@@ -127,6 +127,9 @@ mod tests {
             },
         );
         p.markers.push(Marker {
+            id: uuid::Uuid::new_v4(),
+            number: p.markers.len() + 1,
+            duration: None,
             time: 8.,
             name: "private-note".into(),
         });

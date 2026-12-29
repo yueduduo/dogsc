@@ -162,7 +162,7 @@ impl CopiedGroup {
             let id = p
                 .sources
                 .iter()
-                .position(|s| s.video == src.video)
+                .position(|s| s.video == src.video && s.inserted == src.inserted)
                 .unwrap_or_else(|| {
                     p.sources.push(src.clone());
                     p.sources.len() - 1
@@ -193,6 +193,7 @@ impl CopiedGroup {
             order[slot..].rotate_right(run.clips.len());
             p.rebuild(order);
             p.markers = markers;
+            p.refresh_markers();
             for i in slot..slot + run.clips.len() {
                 pasted.add((Track::Clip, i));
             }

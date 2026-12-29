@@ -75,17 +75,18 @@ impl Graph<'_> {
         (w, h): (u32, u32),
         screen: Option<Rect>,
     ) -> Result<String> {
+        let styled = self.project.inserted_style(segment);
+        let project = styled.as_ref();
         let mut plane = if let Some(rect) = screen {
             let canvas = (0., 0., f64::from(self.width), f64::from(self.height));
             let edge = self.width.max(self.height) as i32;
-            let wallpaper = self
-                .project
+            let wallpaper = project
                 .scene
                 .background_image
                 .as_ref()
                 .map(|file| {
                     gdk_pixbuf::Pixbuf::from_file_at_scale(
-                        self.project.root.join(file),
+                        project.root.join(file),
                         edge,
                         edge,
                         true,
@@ -93,13 +94,8 @@ impl Graph<'_> {
                     .map_err(|e| format!("读取背景图 · {e}"))
                 })
                 .transpose()?;
-            let plane = super::screen_motion::Plane::new(
-                self.project,
-                canvas,
-                rect,
-                1.,
-                wallpaper.as_ref(),
-            )?;
+            let plane =
+                super::screen_motion::Plane::new(project, canvas, rect, 1., wallpaper.as_ref())?;
             let source = ImageSurface::create(Format::Rgb24, w as i32, h as i32)
                 .map_err(|e| e.to_string())?;
             Some((plane, source, rect))
@@ -112,7 +108,7 @@ impl Graph<'_> {
             (w, h)
         };
         let mut decoder = Graph::new(
-            self.project,
+            project,
             (self.width, self.height),
             self.canvas_size,
             self.fps,
@@ -189,21 +185,15 @@ impl Graph<'_> {
                 .read_exact(&mut pixels)
                 .map_err(|e| format!("读取镜头帧 {n} · {e}"))?;
             let time = (first + n) as f64 / f64::from(self.fps);
-            if self.project.scene.has_optics() {
-                process(
-                    &self.project.scene,
-                    &mut pixels,
-                    w as usize,
-                    h as usize,
-                    time,
-                );
+            if project.scene.has_optics() {
+                process(&project.scene, &mut pixels, w as usize, h as usize, time);
             }
             if let Some((renderer, source, rect)) = &mut plane {
                 source
                     .data()
                     .map_err(|e| e.to_string())?
                     .copy_from_slice(&pixels);
-                let surface = renderer.render(self.project, time, |cr| {
+                let surface = renderer.render(project, time, |cr| {
                     let _ = cr.set_source_surface(&*source, rect.0, rect.1);
                     cr.source().set_extend(cairo::Extend::Pad);
                     let _ = cr.paint();

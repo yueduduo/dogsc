@@ -432,7 +432,18 @@ pub(crate) fn geometry_in_canvas(
     // An extreme fixed ratio can be narrower than the requested margin.
     let pad = (2. * f64::from(p.padding)).min((cw.min(ch) - 2.).max(0.));
     let (_, _, sw, sh) = scene.crop_pixels(source);
-    let (w, h) = (f64::from(sw.max(2)), f64::from(sh.max(2)));
+    let (mut w, h) = (f64::from(sw.max(2)), f64::from(sh.max(2)));
+    if let Some(media) = &source.inserted {
+        if let Some(aspect) = media.source_aspect_ratio() {
+            w *= aspect * f64::from(source.height) / f64::from(source.width);
+        }
+        // Swift FrameScene presents unframed movies edge-to-edge using a
+        // centred aspect-fill after the occurrence's crop. Photos use fit.
+        if media.covers_canvas() {
+            let scale = (canvas.2 / w).max(canvas.3 / h);
+            return (canvas, centered(w * scale, h * scale));
+        }
+    }
     let fit_screen = |toolbar: f64, bezel: f64| {
         let scale = (((cw - pad) * fit - 2. * bezel) / w)
             .min(((ch - pad) * fit - toolbar - 2. * bezel) / h);

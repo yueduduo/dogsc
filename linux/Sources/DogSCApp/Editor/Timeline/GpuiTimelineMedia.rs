@@ -27,7 +27,7 @@ impl Drop for ClipPreview {
 }
 
 impl ClipPreview {
-    fn new(project: Project) -> Self {
+    pub(super) fn new(project: Project) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = cancel.clone();
         let (send, recv) = mpsc::channel();

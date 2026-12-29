@@ -10,6 +10,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "InsertedMediaStore.rs"]
+mod inserted;
+#[path = "SegmentSceneStyle.rs"]
+mod local_style;
+
 const PRIMARY: &str = "00000000-0000-0000-0000-000000000001";
 fn uuid() -> String {
     Uuid::new_v4().to_string().to_uppercase()
@@ -93,6 +98,9 @@ pub fn finish(root: &Path, kind: &str, markers: &[f64]) -> Result<Project> {
         .iter()
         .enumerate()
         .map(|(i, &t)| Marker {
+            id: Uuid::new_v4(),
+            number: i + 1,
+            duration: None,
             time: t.min(duration),
             name: format!("标记 {}", i + 1),
         })
@@ -123,7 +131,8 @@ fn encode_source(root: &Path, src: &Source, id: &str, inherited: [f64; 4]) -> Re
         }
     }
     let capture = json!({"source":src.kind,"captureFrameRate":if src.fps>45. {60} else {30},
-        "captureCodec":"H.264","recordsSystemAudio":src.has_audio || src.system.is_some(),
+        "captureCodec":src.encoding.codec,"captureResolutionLimit":src.encoding.resolution,
+        "compactHEVCWindow":src.encoding.compact_window,"recordsSystemAudio":src.has_audio || src.system.is_some(),
         "recordsMicrophone":src.mic.is_some(),"recordsCamera":src.camera.is_some()});
     Ok(
         json!({"id":id,"name":src.video.file_stem().unwrap_or_default().to_string_lossy(),"media":media,"capture":capture,"crop":encode_crop(src.crop.unwrap_or(inherited))}),
@@ -141,6 +150,9 @@ impl Project {
 
     pub fn save(&self) -> Result<()> {
         self.validate()?;
+        if self.sources[0].inserted.is_some() {
+            return Err("工程缺少原始主录制".into());
+        }
         let root = self.root.canonicalize().map_err(|e| e.to_string())?;
         let ids: Vec<_> = (0..self.sources.len())
             .map(|i| if i == 0 { PRIMARY.into() } else { uuid() })
@@ -149,6 +161,7 @@ impl Project {
             .sources
             .iter()
             .zip(&ids)
+            .filter(|(s, _)| s.inserted.is_none())
             .map(|(s, id)| encode_source(&root, s, id, self.scene.crop))
             .collect::<Result<_>>()?;
         let mut overrides = vec![];
@@ -161,14 +174,49 @@ impl Project {
                     overrides.push(json!(id));
                     overrides.push(json!(s.audio));
                 }
-                json!({"id":id,"sourceID":ids[s.source],
-            "sourceStart":s.start,"sourceDuration":s.duration,"playbackRate":s.speed,"crop":s.crop.map(encode_crop)})
+                let mut segment = json!({"id":id,
+                    "sourceStart":s.start,"sourceDuration":s.duration,"playbackRate":s.speed,"crop":s.crop.map(encode_crop)});
+                if let Some(media) = &self.sources[s.source].inserted {
+                    segment["media"] = media.encode(&root)?;
+                    if let Some(style) = &media.style {
+                        style.scene.validate(&root)?;
+                        segment["sceneStyle"] = style.record.clone();
+                    }
+                } else {
+                    segment["sourceID"] = json!(ids[s.source]);
+                }
+                Ok(segment)
             })
-            .collect();
-        let markers:Vec<_>=self.markers.iter().enumerate().map(|(i,m)|{
-            let (idx,t)=self.locate(m.time);
-            json!({"id":uuid(),"sourceID":ids[self.segments[idx].source],"sourceTime":t,"name":m.name,"number":i+1,"linuxTime":m.time})
-        }).collect();
+            .collect::<Result<_>>()?;
+        // A repeated clip exposes several heads on Linux's output ruler,
+        // but Swift requires one marker per source anchor. Keep exact output
+        // positions for pre-existing Linux projects with per-use notes.
+        let mut markers: Vec<Value> = vec![];
+        let mut by_id = std::collections::HashMap::<Uuid, usize>::new();
+        for m in &self.markers {
+            if let Some(&i) = by_id.get(&m.id) {
+                let row = &mut markers[i];
+                if row["linuxTimes"].is_null() {
+                    row["linuxTimes"] = json!([row["linuxTime"]]);
+                }
+                row["linuxTimes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(m.time));
+                continue;
+            }
+            let (idx, time) = self.locate(m.time);
+            let source = self.segments[idx].source;
+            let mut record = json!({"id":m.id.to_string().to_uppercase(),"sourceTime":time,
+                "name":m.name,"number":m.number,"linuxTime":m.time,"duration":m.duration});
+            if let Some(media) = &self.sources[source].inserted {
+                record["insertedSourceID"] = json!(media.origin());
+            } else {
+                record["sourceID"] = json!(ids[source]);
+            }
+            by_id.insert(m.id, markers.len());
+            markers.push(record);
+        }
         let zooms:Vec<_>=self.zooms.iter().enumerate().map(|(i,z)|{
             // Swift's endTime excludes the trailing ease-out.
             let (enter,fade)=crate::motion::transitions(&self.zooms,i);
@@ -401,19 +449,31 @@ impl Project {
             Some("edited") => {
                 p.segments.clear();
                 for s in array(seq, "segments")? {
-                    if !s["media"].is_null() || !s["sceneStyle"].is_null() {
-                        return Err("暂不支持含主轨插入素材或独立场景样式的工程".into());
+                    if s["media"].is_null() && !s["sceneStyle"].is_null() {
+                        return Err("暂不支持原录制片段的独立场景样式".into());
                     }
+                    let start = number(s, "sourceStart")?;
+                    let duration = number(s, "sourceDuration")?;
+                    // Older inserted styles stored a crop in their canvas.
+                    // Detach it on import so resetting appearance never widens it.
+                    let crop = decode_crop(s)?
+                        .or(decode_crop(&s["sceneStyle"]["canvas"])?
+                            .filter(|r| *r != [0., 0., 1., 1.]));
+                    let source = if s["media"].is_null() {
+                        index(s)?
+                    } else {
+                        inserted::decode(&mut p, s, start + duration)?
+                    };
                     p.segments.push(Segment {
-                        crop: decode_crop(s)?,
+                        crop,
                         audio: match s["id"].as_str().and_then(|id| overrides.remove(id)) {
                             Some(value) => serde_json::from_value(value.clone())
                                 .map_err(|e| format!("无法还原片段音量 · {e}"))?,
                             None => SegmentAudio::default(),
                         },
-                        source: index(s)?,
-                        start: number(s, "sourceStart")?,
-                        duration: number(s, "sourceDuration")?,
+                        source,
+                        start,
+                        duration,
                         speed: s["playbackRate"].as_f64().unwrap_or(1.),
                     });
                 }
@@ -557,29 +617,56 @@ impl Project {
                 text,
             });
         }
-        for mark in array(&data, "recordingMarkers")? {
-            if !data["dogscLinux"].is_null() && !mark["linuxTime"].is_null() {
-                p.markers.push(Marker {
-                    time: number(mark, "linuxTime")?,
-                    name: mark["name"].as_str().unwrap_or("标记").to_owned(),
-                });
-                continue;
-            }
-            let mut offset = 0.;
-            for s in &p.segments {
-                let pos = number(mark, "sourceTime")? - s.start;
-                if index(mark)? == s.source && (-1e-6..=s.duration + 1e-6).contains(&pos) {
-                    p.markers.push(Marker {
-                        time: offset + pos.max(0.) / s.speed,
-                        name: mark["name"]
-                            .as_str()
-                            .map(String::from)
-                            .unwrap_or_else(|| format!("标记 {}", mark["number"])),
-                    });
-                    break;
+        let records = array(&data, "recordingMarkers")?;
+        for (i, mark) in records.iter().enumerate() {
+            let marker = Marker {
+                id: mark["id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .unwrap_or_else(Uuid::new_v4),
+                number: mark["number"].as_u64().map_or(i + 1, |n| n.max(1) as usize),
+                time: 0.,
+                name: mark["name"].as_str().unwrap_or_default().trim().to_owned(),
+                duration: mark["duration"]
+                    .as_f64()
+                    .filter(|d| d.is_finite() && *d > 0.),
+            };
+            let times = if !data["dogscLinux"].is_null() && !mark["linuxTime"].is_null() {
+                if let Some(times) = mark["linuxTimes"].as_array() {
+                    times
+                        .iter()
+                        .map(|v| v.as_f64().ok_or_else(|| "标记时间错误".to_string()))
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    vec![number(mark, "linuxTime")?]
                 }
-                offset += s.length();
-            }
+            } else {
+                let source =
+                    if mark["insertedSourceID"].is_null() {
+                        index(mark)?
+                    } else {
+                        let origin = mark["insertedSourceID"]
+                            .as_str()
+                            .ok_or("插入素材标记的时钟 ID 无效")?;
+                        let Some(idx) = p.sources.iter().position(|s| {
+                            s.inserted.as_ref().is_some_and(|m| m.origin() == origin)
+                        }) else {
+                            continue;
+                        };
+                        idx
+                    };
+                p.marker_positions(source, number(mark, "sourceTime")?)
+            };
+            p.markers.extend(times.into_iter().map(|time| Marker {
+                time,
+                ..marker.clone()
+            }));
+        }
+        // Preserve the explicit order of one-to-one Linux records. Swift
+        // anchors and grouped heads expand into the order of the ruler.
+        if data["dogscLinux"].is_null() || p.markers.len() != records.len() {
+            p.markers
+                .sort_by(|a, b| a.time.total_cmp(&b.time).then(a.number.cmp(&b.number)));
         }
         p.validate()?;
         Ok(p)
@@ -805,6 +892,7 @@ fn decode_source(root: &Path, record: &Value) -> Result<Source> {
         )?))
     };
     let mut source = probe(&track("screen")?.ok_or("工程没有主视频")?)?;
+    source.encoding = source.encoding.with_manifest(&record["capture"]);
     if let Some(s) = record["capture"]["source"].as_str() {
         source.kind = s.into();
     }

@@ -59,6 +59,15 @@ enum Action {
         window: Option<String>,
         #[arg(long, default_value_t = 30)]
         fps: u32,
+        /// 主视频录制编码，ProRes 使用 422 Standard
+        #[arg(long, value_enum, default_value = "h264")]
+        codec: capture::CaptureCodec,
+        /// 保持宽高比，限制长边和短边，不放大小画面
+        #[arg(long, value_enum, default_value = "native")]
+        resolution: capture::CaptureResolution,
+        /// 降低单窗口 HEVC 录制的文件大小
+        #[arg(long, requires = "window")]
+        compact_window: bool,
         #[arg(long)]
         seconds: Option<f64>,
         #[arg(long)]
@@ -225,6 +234,11 @@ fn doctor() -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         gstreamer::version_string()
     );
+    let encoders = capture::CaptureCodec::ALL.map(|codec| {
+        let encoder = codec.encoder().unwrap_or("不可用");
+        format!("{} ({encoder})", codec.label())
+    });
+    println!("录制编码   {}", encoders.join("  ·  "));
     match capture::desktop() {
         Ok((_, _, w, h)) => println!("X11 桌面   {w} × {h}"),
         Err(e) => {
@@ -273,6 +287,9 @@ fn run() -> Result<()> {
             monitor,
             window,
             fps,
+            codec,
+            resolution,
+            compact_window,
             seconds,
             no_cursor,
             no_clicks,
@@ -286,6 +303,9 @@ fn run() -> Result<()> {
         } => {
             if seconds.is_some_and(|s| !s.is_finite() || s <= 0.) {
                 return Err("录制时长必须大于零".into());
+            }
+            if compact_window && codec != capture::CaptureCodec::Hevc {
+                return Err("--compact-window 仅支持 HEVC 单窗口录制".into());
             }
             let mut selected_window = None;
             let (rect, kind) = if let Some(m) = monitor {
@@ -324,6 +344,11 @@ fn run() -> Result<()> {
                 rect,
                 window: selected_window,
                 fps,
+                encoding: capture::CaptureEncoding {
+                    codec,
+                    resolution,
+                    compact_window,
+                },
                 cursor: !no_cursor,
                 clicks: !no_clicks,
                 mic,

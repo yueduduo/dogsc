@@ -1,5 +1,8 @@
 //! Caption editing and bilingual text layout in the two inspector panels.
 use super::*;
+#[path = "EditorSubtitleReview.rs"]
+mod review;
+pub(super) use review::SubtitleReview;
 
 pub(super) fn new_cue(p: &mut Project, at: f64, value: String) -> ProjectResult<usize> {
     if value.trim().is_empty() {
@@ -83,27 +86,14 @@ impl Ui<'_, '_> {
         let mut content = self.body("cue-library").px(ui(10.)).gap(ui(12.)).child(
             row().mr(ui(-1.)).gap(ui(5.)).child(add).child(
                 self.icon("more", "更多字幕操作", |e, _, _| {
-                    e.inspector.menu = !e.inspector.menu
+                    e.inspector.subtitle_review.menu = !e.inspector.subtitle_review.menu
                 })
                 .bg(rgb(self.p.well))
                 .w(ui(22.)),
             ),
         );
-        if self.state.menu {
-            content = content.child(
-                row()
-                    .gap(ui(4.))
-                    .child(
-                        self.command("srt-in", "导入 SRT", |e, _, cx| {
-                            e.choose_media(Import::Subtitles, cx)
-                        })
-                        .flex_1(),
-                    )
-                    .child(
-                        self.command("srt-out", "导出 SRT", |e, _, cx| e.export_captions(cx))
-                            .flex_1(),
-                    ),
-            );
+        if let Some(tools) = self.subtitle_tools(e) {
+            content = content.child(tools);
         }
         let expanded = self.state.collapsed.contains("show-left-style");
         content = content.child(
@@ -139,7 +129,7 @@ impl Ui<'_, '_> {
                 .items_center()
                 .gap(ui(6.))
                 .child(self.label("还没有字幕"))
-                .child(self.label("在播放头添加，或导入 SRT 文件"));
+                .child(self.label("在播放头添加，或用 AI 从语音生成"));
         }
         for (i, cue) in e.project.cues.iter().enumerate() {
             let time = cue.start;
@@ -218,8 +208,7 @@ impl Ui<'_, '_> {
             })
             .w(ui(21.))
             .bg(rgb(if s.bold { self.p.wash } else { self.p.well }))
-            .font_weight(FontWeight::BOLD)
-            .child("B");
+            .child(glyph("subtitle-bold", 10., self.p.text));
         const KEYS: [&str; 5] = ["none", "fade", "rise", "pop", "typewriter"];
         let active = KEYS
             .iter()

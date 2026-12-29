@@ -143,7 +143,6 @@ impl Workspace {
 pub(super) enum Import {
     Files,
     Folder,
-    Subtitles,
     Title,
     Music,
     Overlay,
@@ -198,6 +197,8 @@ pub(in crate::workspace) fn project_assets(p: &Project) -> Vec<Asset> {
             items.push(Asset {
                 name: if s.source == 0 {
                     "本项目录制".into()
+                } else if let Some(media) = &src.inserted {
+                    media.name().to_owned()
                 } else {
                     stem(&src.video)
                 },
@@ -387,14 +388,7 @@ impl Workspace {
             files: !directory,
             directories: directory,
             multiple: kind == Import::Files,
-            prompt: Some(
-                if kind == Import::Subtitles {
-                    "替换已有字幕"
-                } else {
-                    "导入"
-                }
-                .into(),
-            ),
+            prompt: Some("导入".into()),
         });
         cx.spawn(async move |entity, cx| {
             let paths = picker.await;
@@ -433,7 +427,6 @@ impl Workspace {
         let track = match kind {
             Import::Title | Import::Picture => Tab::Sticker,
             Import::Music => Tab::Sound,
-            Import::Subtitles => Tab::Subtitle,
             Import::Overlay => Tab::Video,
             Import::Files | Import::Folder => Tab::Clip,
             Import::Background => Tab::Style,
@@ -446,10 +439,6 @@ impl Workspace {
         let mut select = None;
         let ok = self.edit(|p| {
             let (tab, index) = match kind {
-                Import::Subtitles => {
-                    p.import_srt(path)?;
-                    (Tab::Subtitle, 0)
-                }
                 Import::Title => (Tab::Sticker, import_title(p, path, at)?),
                 Import::Overlay => (Tab::Video, p.add_video_clip(path, at)?),
                 Import::Music => {

@@ -77,6 +77,25 @@ if ! "$painted"; then
     xwininfo -root -tree >&2
     exit 1
 fi
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_summary","arguments":{}}}' |
-    timeout 10 dogsc-mcp "$project" | grep -F '冒烟验证' | grep -F '\"live\":true'
+# Array replies must stay arrays. Retrying a marker cannot replace the
+# original edit in this live client's undo history.
+timeout 15 dogsc-mcp "$project" > "$HOME/replies.jsonl" <<'RPC'
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"project_summary","arguments":{}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"subtitles_get","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pointer_events","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"marker_add","arguments":{"start":0.1,"end":0.2,"name":"复核"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"marker_add","arguments":{"start":0.1,"end":0.2,"name":"复核"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"timeline_undo","arguments":{}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"timeline_get","arguments":{}}}
+RPC
+mapfile -t replies <"$HOME/replies.jsonl"
+[[ ${#replies[@]} == 7 ]]
+[[ $(grep -Fc '"isError":false' "$HOME/replies.jsonl") == 7 ]]
+grep -F '冒烟验证' <<<"${replies[0]}" | grep -F '\"live\":true'
+grep -Fq '"text":"[]"' <<<"${replies[1]}"
+grep -Fq '"text":"[]"' <<<"${replies[2]}"
+grep -F '\"added\":true' <<<"${replies[3]}" | grep -Fq '\"type\":\"range\"'
+grep -Fq '\"added\":false' <<<"${replies[4]}"
+grep -Fq '\"saved\":true' <<<"${replies[5]}"
+grep -Fq '\"markers\":[]' <<<"${replies[6]}"
 INNER
