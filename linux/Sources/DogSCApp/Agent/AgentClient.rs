@@ -6,12 +6,76 @@ use std::{
     fs,
     io::{Read, Seek, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
+
+pub(crate) fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+pub(crate) fn vscode_extension_dirs(home: &Path, prefix: &str) -> Vec<(Vec<u64>, PathBuf)> {
+    let mut found = Vec::new();
+    for root in [
+        ".vscode/extensions",
+        ".vscode-insiders/extensions",
+        ".vscode-server/extensions",
+    ] {
+        let Ok(entries) = fs::read_dir(home.join(root)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let Some(rest) = name.strip_prefix(prefix) else {
+                continue;
+            };
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let version = rest
+                .split('-')
+                .next()
+                .unwrap_or_default()
+                .split('.')
+                .map(|part| part.parse::<u64>().unwrap_or(0))
+                .collect::<Vec<_>>();
+            found.push((version, path));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    found
+}
+
+pub(crate) fn vscode_codex_in(home: &Path) -> Option<PathBuf> {
+    let arches: &[&str] = match std::env::consts::ARCH {
+        "x86_64" => &["linux-x86_64"],
+        "aarch64" => &["linux-arm64", "linux-aarch64"],
+        _ => return None,
+    };
+    for (_, dir) in vscode_extension_dirs(home, "openai.chatgpt-") {
+        for arch in arches {
+            let candidate = dir.join("bin").join(arch).join("codex");
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn antigravity_cli_in(home: &Path) -> Option<PathBuf> {
+    [home.join(".gemini/bin/agy"), home.join(".local/bin/agy")]
+        .into_iter()
+        .find(|path| is_executable(path))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Provider {
@@ -46,13 +110,19 @@ impl Provider {
             Self::Codex => "codex",
             Self::Claude => "claude",
         };
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .filter(|p| p.is_absolute())
-            .map(|dir| dir.join(name))
-            .find(|path| {
-                path.metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })
+        let from_path = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|p| p.is_absolute())
+                .map(|dir| dir.join(name))
+                .find(|path| is_executable(path))
+        });
+        if from_path.is_some() {
+            return from_path;
+        }
+        match self {
+            Self::Codex => vscode_codex_in(&glib::home_dir()),
+            Self::Claude => None,
+        }
     }
 
     fn configure(self, cmd: &mut Command, model: &str, effort: &str) -> Result<()> {

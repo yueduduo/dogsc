@@ -337,7 +337,7 @@ impl Recorder {
     fn button(
         &self,
         id: impl Into<ElementId>,
-        tip: &str,
+        _tip: &str,
         tap: Tap,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -349,6 +349,8 @@ impl Recorder {
         } else {
             palette(self.dark).wash
         };
+        // The recorder window is tightly clipped by X11 Shape masks around each
+        // floating card, so in-window GPUI tooltips get sliced across the gaps.
         row()
             .id(id)
             .flex_none()
@@ -357,13 +359,6 @@ impl Recorder {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(wash)))
-            .when(
-                !matches!(
-                    self.page,
-                    Page::Live | Page::Memo | Page::Script | Page::Mic
-                ),
-                |button| button.tooltip(controls::tooltip(tip, self.dark)),
-            )
             .on_click(cx.listener(move |s, _, w, cx| s.dispatch(tap, w, cx)))
     }
     fn card(&self, width: f32) -> Div {

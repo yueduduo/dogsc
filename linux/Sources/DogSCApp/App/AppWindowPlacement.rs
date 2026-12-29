@@ -168,17 +168,23 @@ pub(super) fn xid(title: &str) -> Option<u32> {
 }
 pub(super) fn place(title: &str, w: &Window, origin: Point<Pixels>) {
     let Some(id) = xid(title) else { return };
-    let Ok((conn, _)) = x11rb::connect(None) else {
+    let Ok((conn, screen)) = x11rb::connect(None) else {
         return;
     };
+    let root = conn.setup().roots[screen].root;
     let scale = |p: Pixels| (f32::from(p) * w.scale_factor()).round() as i32;
+    let (x, y) = (scale(origin.x), scale(origin.y));
+    if let Some(pos) = conn
+        .translate_coordinates(id, root, 0, 0)
+        .ok()
+        .and_then(|c| c.reply().ok())
+    {
+        if (i32::from(pos.dst_x) - x).abs() <= 2 && (i32::from(pos.dst_y) - y).abs() <= 2 {
+            return;
+        }
+    }
     let _ = conn
-        .configure_window(
-            id,
-            &ConfigureWindowAux::new()
-                .x(scale(origin.x))
-                .y(scale(origin.y)),
-        )
+        .configure_window(id, &ConfigureWindowAux::new().x(x).y(y))
         .map(|c| c.check());
 }
 pub(super) fn shape_cards(

@@ -439,12 +439,12 @@ impl SettingsView {
             } else {
                 "已检测"
             };
-            let detail = if let Some(version) = &cli.version {
-                format!("v{version}")
-            } else if installed {
-                "已找到本地程序".into()
-            } else {
-                "未在 PATH 中找到程序".into()
+            let detail = match (&cli.version, &cli.note) {
+                (Some(version), Some(note)) => format!("v{version} · {note}"),
+                (Some(version), None) => format!("v{version}"),
+                (None, Some(note)) => note.clone(),
+                (None, None) if installed => "已找到本地程序".into(),
+                (None, None) => "未在 PATH 或 VS Code 扩展中找到".into(),
             };
             let badge = div()
                 .flex()

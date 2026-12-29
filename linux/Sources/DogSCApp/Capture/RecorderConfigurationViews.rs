@@ -191,9 +191,6 @@ impl Recorder {
                         .rounded(px(8.))
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(p.wash)))
-                        .when(device.chars().count() > 24, |row| {
-                            row.tooltip(controls::tooltip(device, self.dark))
-                        })
                         .child(
                             div()
                                 .size(px(16.))

@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use std::{
     env, fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -169,16 +168,67 @@ pub(crate) struct Cli {
     pub title: &'static str,
     pub path: Option<PathBuf>,
     pub version: Option<String>,
+    pub note: Option<String>,
 }
 
 fn binary(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .filter(|p| p.is_absolute())
         .map(|p| p.join(name))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find(|p| crate::mcp::plan::client::is_executable(p))
+}
+
+fn safe_version(s: &str) -> Option<String> {
+    (!s.is_empty()
+        && s.len() < 40
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c)))
+    .then(|| s.to_owned())
+}
+
+fn is_vscode_extension_path(path: &Path) -> bool {
+    path.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some(".vscode" | ".vscode-insiders" | ".vscode-server")
+        )
+    })
+}
+
+fn codex_sidecar_version(exe: &Path) -> Option<String> {
+    let data = fs::read(exe.parent()?.join("codex-package.json")).ok()?;
+    let value: Value = serde_json::from_slice(&data).ok()?;
+    (value["variant"] == "codex")
+        .then(|| value["version"].as_str().and_then(safe_version))
+        .flatten()
+}
+
+fn agy_sidecar_version(exe: &Path) -> Option<String> {
+    let data = fs::read(exe.parent()?.join("agy.version.json")).ok()?;
+    let value: Value = serde_json::from_slice(&data).ok()?;
+    value["version"].as_str().and_then(safe_version)
+}
+
+fn vscode_extension_version(
+    home: &Path,
+    prefix: &str,
+    publisher: &str,
+    name: &str,
+) -> Option<(PathBuf, String)> {
+    for (_, dir) in crate::mcp::plan::client::vscode_extension_dirs(home, prefix) {
+        let Ok(data) = fs::read(dir.join("package.json")) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&data) else {
+            continue;
+        };
+        if value["publisher"] == publisher && value["name"] == name {
+            if let Some(version) = value["version"].as_str().and_then(safe_version) {
+                return Some((dir, version));
+            }
+        }
+    }
+    None
 }
 
 fn package_version(exe: &Path, package: &str) -> Option<String> {
@@ -187,14 +237,7 @@ fn package_version(exe: &Path, package: &str) -> Option<String> {
         if let Ok(data) = fs::read(dir.join("package.json")) {
             if let Ok(value) = serde_json::from_slice::<Value>(&data) {
                 if value["name"] == package {
-                    return value["version"]
-                        .as_str()
-                        .filter(|s| {
-                            s.len() < 40
-                                && s.chars()
-                                    .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
-                        })
-                        .map(str::to_owned);
+                    return value["version"].as_str().and_then(safe_version);
                 }
             }
         }
@@ -255,20 +298,58 @@ impl Shared {
             .and_then(|_| fs::read(cache).ok())
             .map(|v| codex_models(&v))
             .unwrap_or_default();
-        let clients = [
-            ("Codex", Provider::Codex.executable(), "@openai/codex"),
-            (
-                "Claude Code",
-                Provider::Claude.executable(),
-                "@anthropic-ai/claude-code",
+        let home = glib::home_dir();
+        let codex_path = Provider::Codex.executable();
+        let codex_version = codex_path
+            .as_ref()
+            .and_then(|p| package_version(p, "@openai/codex").or_else(|| codex_sidecar_version(p)));
+        let codex_note = codex_path
+            .as_ref()
+            .filter(|p| is_vscode_extension_path(p))
+            .map(|_| "VS Code 扩展".to_owned());
+        let claude_path = Provider::Claude.executable();
+        let claude_version = claude_path
+            .as_ref()
+            .and_then(|p| package_version(p, "@anthropic-ai/claude-code"));
+        let agy_ext = vscode_extension_version(
+            &home,
+            "google.google-antigravity-",
+            "google",
+            "google-antigravity",
+        );
+        let (agy_path, agy_version, agy_note) = match binary("agy")
+            .or_else(|| crate::mcp::plan::client::antigravity_cli_in(&home))
+        {
+            Some(p) => (
+                Some(p.clone()),
+                package_version(&p, "@google/antigravity-cli").or_else(|| agy_sidecar_version(&p)),
+                agy_ext.map(|(_, v)| format!("VS Code 扩展 v{v}")),
             ),
-            ("Antigravity CLI", binary("agy"), "@google/antigravity-cli"),
-        ]
-        .map(|(title, path, package)| Cli {
-            title,
-            version: path.as_ref().and_then(|p| package_version(p, package)),
-            path,
-        });
+            None => match agy_ext {
+                Some((dir, v)) => (Some(dir), Some(v), Some("VS Code 扩展".to_owned())),
+                None => (None, None, None),
+            },
+        };
+        let clients = [
+            Cli {
+                title: "Codex",
+                path: codex_path,
+                version: codex_version,
+                note: codex_note,
+            },
+            Cli {
+                title: "Claude Code",
+                path: claude_path,
+                version: claude_version,
+                note: None,
+            },
+            Cli {
+                title: "Antigravity CLI",
+                path: agy_path,
+                version: agy_version,
+                note: agy_note,
+            },
+        ];
         Self {
             options: read_options(&config_path()),
             clients,

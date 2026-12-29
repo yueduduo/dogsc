@@ -85,128 +85,144 @@ pub(in crate::workspace) fn window_closed(cx: &mut App) {
 
 pub(in crate::workspace) fn open(section: Section, cx: &mut App) -> ProjectResult<()> {
     let owner = cx.active_window().and_then(|w| w.downcast::<Workspace>());
-    // The source editor is borrowed throughout the click. Resolve its path
-    // when GPUI returns it to the app, also when a settings window is reused.
+    // The source editor is borrowed throughout the click. Defer reading its
+    // bounds and opening/updating the settings window until GPUI releases it,
+    // so the dialog starts centered over the editor on frame 0 instead of
+    // popping in at a WM-chosen corner and jumping on the next frame.
     cx.defer(move |cx| {
-        let Some(win) = cx
-            .windows()
-            .into_iter()
-            .find_map(|w| w.downcast::<SettingsView>())
-        else {
-            return;
-        };
         let mut package = None;
         let mut editor_bounds = None;
         let id = owner.map(|h| h.window_id());
+        if let Some(handle) = owner {
+            let _ = handle.update(cx, |e, w, _| {
+                package = Some(e.project.root.clone());
+                editor_bounds = Some(w.bounds());
+            });
+        }
+        let screen = desktop::current(cx);
+        let (preferred, min) = fitted(screen.bounds.size);
+        let win = if let Some(existing) = cx
+            .windows()
+            .into_iter()
+            .find_map(|w| w.downcast::<SettingsView>())
+        {
+            if existing
+                .update(cx, |s, w, cx| {
+                    s.recorder = recorder::Settings::load();
+                    s.current_package = package.clone();
+                    s.owner = id;
+                    s.navigate(section, w, cx);
+                    if !w.is_maximized() && !w.is_fullscreen() {
+                        placement::place(
+                            TITLE,
+                            w,
+                            center(screen.bounds, editor_bounds, w.viewport_size()),
+                        );
+                    }
+                    w.activate_window();
+                })
+                .is_err()
+            {
+                return;
+            }
+            existing
+        } else {
+            let transparent = placement::composited();
+            let origin = center(screen.bounds, editor_bounds, preferred);
+            let kind = if owner.is_some() {
+                WindowKind::Floating
+            } else {
+                WindowKind::Normal
+            };
+            let Ok(created) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, preferred))),
+                    window_min_size: Some(size(
+                        min.width * screen.scale,
+                        min.height * screen.scale,
+                    )),
+                    titlebar: None,
+                    kind,
+                    window_decorations: Some(WindowDecorations::Client),
+                    window_background: if transparent {
+                        WindowBackgroundAppearance::Transparent
+                    } else {
+                        WindowBackgroundAppearance::Opaque
+                    },
+                    app_id: Some("dogsc".into()),
+                    ..Default::default()
+                },
+                move |w, cx| {
+                    w.set_window_title(TITLE);
+                    cx.new(|cx| {
+                        let prefs = preferences::current();
+                        let mut view = SettingsView {
+                            section,
+                            owner: id,
+                            transparent,
+                            entered: None,
+                            dark: prefs.dark,
+                            recorder: recorder::Settings::load(),
+                            prefs,
+                            status: String::new(),
+                            shown: None,
+                            current_package: package,
+                            ai: Default::default(),
+                            cache: Default::default(),
+                            editor: Default::default(),
+                            general: Default::default(),
+                            recording: Default::default(),
+                            focus: cx.focus_handle(),
+                            field: Default::default(),
+                            prompt: None,
+                            shortcuts: Default::default(),
+                            scroll: std::array::from_fn(|_| ScrollHandle::new()),
+                        };
+                        view.navigate(section, w, cx);
+                        cx.defer_in(w, move |_, w, _| {
+                            placement::set_icon(Some(TITLE));
+                            if !w.is_maximized() && !w.is_fullscreen() {
+                                placement::place(
+                                    TITLE,
+                                    w,
+                                    center(screen.bounds, editor_bounds, w.viewport_size()),
+                                );
+                            }
+                        });
+                        cx.observe_window_activation(w, |s: &mut SettingsView, w, cx| {
+                            if w.is_window_active() {
+                                s.recorder = recorder::Settings::load();
+                                if s.section == Section::Permissions {
+                                    s.init_general(w, cx)
+                                }
+                                cx.notify()
+                            }
+                        })
+                        .detach();
+                        cx.observe_window_appearance(w, |_, w, cx| {
+                            appearance_changed(w.appearance(), cx)
+                        })
+                        .detach();
+                        view
+                    })
+                },
+            ) else {
+                return;
+            };
+            created
+        };
         for handle in cx
             .windows()
             .iter()
             .filter_map(|w| w.downcast::<Workspace>())
         {
-            let _ = handle.update(cx, |e, w, cx| {
-                if Some(handle.window_id()) == id {
-                    e.experience = Some(win);
-                    package = Some(e.project.root.clone());
-                    editor_bounds = Some(w.bounds());
-                } else {
-                    e.experience = None;
-                }
+            let _ = handle.update(cx, |e, _, cx| {
+                e.experience = (Some(handle.window_id()) == id).then_some(win);
                 cx.notify()
             });
         }
-        let screen = desktop::current(cx).bounds;
-        let _ = win.update(cx, move |s, w, cx| {
-            s.current_package = package;
-            s.owner = id;
-            placement::set_icon(Some(TITLE));
-            w.on_next_frame(move |w, _| {
-                placement::set_icon(Some(TITLE));
-                if !w.is_maximized() && !w.is_fullscreen() {
-                    placement::place(TITLE, w, center(screen, editor_bounds, w.viewport_size()));
-                }
-
-                w.activate_window()
-            });
-            cx.notify()
-        });
+        let _ = win.update(cx, |_, w, _| w.activate_window());
     });
-    if let Some(win) = cx
-        .windows()
-        .into_iter()
-        .find_map(|w| w.downcast::<SettingsView>())
-    {
-        return win
-            .update(cx, |s, w, cx| {
-                s.recorder = recorder::Settings::load();
-                s.navigate(section, w, cx);
-                w.activate_window();
-            })
-            .map_err(|e| e.to_string());
-    }
-    let transparent = placement::composited();
-    let desktop = desktop::current(cx);
-    let (preferred, min) = fitted(desktop.bounds.size);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered_at(
-                desktop.bounds.center(),
-                preferred,
-            ))),
-            window_min_size: Some(size(min.width * desktop.scale, min.height * desktop.scale)),
-            titlebar: None,
-            window_decorations: Some(WindowDecorations::Client),
-            window_background: if transparent {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Opaque
-            },
-            app_id: Some("dogsc".into()),
-            ..Default::default()
-        },
-        move |w, cx| {
-            w.set_window_title(TITLE);
-            cx.new(|cx| {
-                let prefs = preferences::current();
-                let mut view = SettingsView {
-                    section,
-                    owner: None,
-                    transparent,
-                    entered: None,
-                    dark: prefs.dark,
-                    recorder: recorder::Settings::load(),
-                    prefs,
-                    status: String::new(),
-                    shown: None,
-                    current_package: None,
-                    ai: Default::default(),
-                    cache: Default::default(),
-                    editor: Default::default(),
-                    general: Default::default(),
-                    recording: Default::default(),
-                    focus: cx.focus_handle(),
-                    field: Default::default(),
-                    prompt: None,
-                    shortcuts: Default::default(),
-                    scroll: std::array::from_fn(|_| ScrollHandle::new()),
-                };
-                view.navigate(section, w, cx);
-                cx.observe_window_activation(w, |s: &mut SettingsView, w, cx| {
-                    if w.is_window_active() {
-                        s.recorder = recorder::Settings::load();
-                        if s.section == Section::Permissions {
-                            s.init_general(w, cx)
-                        }
-                        cx.notify()
-                    }
-                })
-                .detach();
-                cx.observe_window_appearance(w, |_, w, cx| appearance_changed(w.appearance(), cx))
-                    .detach();
-                view
-            })
-        },
-    )
-    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

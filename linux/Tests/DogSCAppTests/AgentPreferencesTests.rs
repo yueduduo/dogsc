@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 #[test]
 fn assistant_preferences_are_private_and_never_store_prompts() {
@@ -75,6 +75,65 @@ fn version_detection_does_not_report_a_host_extension_as_the_cli() {
         package_version(&exe, "@openai/codex").as_deref(),
         Some("2.3.4")
     );
+}
+
+#[test]
+fn detects_vscode_codex_and_antigravity_from_local_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    let old_dir = home
+        .path()
+        .join(".vscode/extensions/openai.chatgpt-26.1.1-linux-x64/bin/linux-x86_64");
+    let new_dir = home
+        .path()
+        .join(".vscode/extensions/openai.chatgpt-26.1209.41427-linux-x64/bin/linux-x86_64");
+    fs::create_dir_all(&old_dir).unwrap();
+    fs::create_dir_all(&new_dir).unwrap();
+    let old_codex = old_dir.join("codex");
+    let new_codex = new_dir.join("codex");
+    fs::write(&old_codex, "#!/bin/sh\n").unwrap();
+    fs::write(&new_codex, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&old_codex, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&new_codex, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        new_dir.join("codex-package.json"),
+        r#"{"variant":"codex","version":"0.177.4"}"#,
+    )
+    .unwrap();
+    let found = crate::mcp::plan::client::vscode_codex_in(home.path()).unwrap();
+    assert_eq!(found, new_codex);
+    assert!(is_vscode_extension_path(&found));
+    assert_eq!(codex_sidecar_version(&found).as_deref(), Some("0.177.4"));
+
+    let agy_dir = home.path().join(".gemini/bin");
+    fs::create_dir_all(&agy_dir).unwrap();
+    let agy = agy_dir.join("agy");
+    fs::write(&agy, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(agy_dir.join("agy.version.json"), r#"{"version":"1.6.4"}"#).unwrap();
+    assert_eq!(
+        crate::mcp::plan::client::antigravity_cli_in(home.path()).as_deref(),
+        Some(agy.as_path())
+    );
+    assert_eq!(agy_sidecar_version(&agy).as_deref(), Some("1.6.4"));
+
+    let ext_dir = home
+        .path()
+        .join(".vscode/extensions/google.google-antigravity-1.14.0");
+    fs::create_dir_all(&ext_dir).unwrap();
+    fs::write(
+        ext_dir.join("package.json"),
+        r#"{"publisher":"google","name":"google-antigravity","version":"1.14.0"}"#,
+    )
+    .unwrap();
+    let (dir, version) = vscode_extension_version(
+        home.path(),
+        "google.google-antigravity-",
+        "google",
+        "google-antigravity",
+    )
+    .unwrap();
+    assert_eq!(dir, ext_dir);
+    assert_eq!(version, "1.14.0");
 }
 
 #[test]
