@@ -1,0 +1,170 @@
+//! Pause by closing the entire set of capture devices. Each subsequent take
+//! has its own zero-based source clock. Only encoded durations enter the edit.
+use crate::{
+    capture::{Capture, Recorder},
+    manifest,
+    project::{Project, Result},
+    recovery,
+};
+use std::path::{Path, PathBuf};
+
+struct Take {
+    root: PathBuf,
+    recorder: Recorder,
+    markers: Vec<f64>,
+}
+
+impl Take {
+    fn start(config: &Capture, root: PathBuf, kind: &str) -> Result<Self> {
+        let recorder = Recorder::start(config.clone(), &root)?;
+        recovery::save(&root, kind, &[])?;
+        Ok(Self {
+            root,
+            recorder,
+            markers: vec![],
+        })
+    }
+}
+
+pub struct Session {
+    _lock: std::fs::File,
+    config: Capture,
+    kind: String,
+    active: Option<Take>,
+    saved: Option<Project>,
+    desktop_style: bool,
+}
+
+impl Session {
+    pub fn with_desktop_style(mut self) -> Self {
+        self.desktop_style = true;
+        self
+    }
+    pub fn create(
+        config: Capture,
+        parent: &Path,
+        title: Option<&str>,
+        kind: &str,
+    ) -> Result<(PathBuf, Self)> {
+        let root = manifest::create_package(parent, title)?;
+        match Self::start(config, &root, kind) {
+            Ok(session) => Ok((root, session)),
+            Err(e) => {
+                // Remove only empty directories we just created. Keep any
+                // encoder logs, completed media and journals for diagnosis.
+                for name in ["media", "events", "recovery"] {
+                    let _ = std::fs::remove_dir(root.join(name));
+                }
+                let _ = std::fs::remove_dir(&root);
+                Err(e)
+            }
+        }
+    }
+
+    pub fn start(config: Capture, root: &Path, kind: &str) -> Result<Self> {
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let lock = std::fs::File::open(&root).map_err(|e| e.to_string())?;
+        lock.try_lock().map_err(|_| "该工程正在使用中")?;
+        if root.join("project.json").exists() || root.join("linux.json").exists() {
+            return Err("请使用新建的空录制工程。".into());
+        }
+        let take = Take::start(&config, root, kind)?;
+        Ok(Self {
+            _lock: lock,
+            config,
+            kind: kind.to_owned(),
+            active: Some(take),
+            saved: None,
+            desktop_style: false,
+        })
+    }
+
+    pub fn elapsed(&self) -> f64 {
+        self.saved.as_ref().map_or(0., Project::duration)
+            + self
+                .active
+                .as_ref()
+                .map_or(0., |take| take.recorder.elapsed())
+    }
+
+    pub fn paused(&self) -> bool {
+        self.active.is_none()
+    }
+
+    pub fn running(&mut self) -> bool {
+        match self.active.as_mut() {
+            Some(take) => take.recorder.running(),
+            None => self.saved.is_some(),
+        }
+    }
+
+    pub fn mark(&mut self) {
+        if let Some(take) = &mut self.active {
+            take.markers.push(take.recorder.elapsed());
+            if let Err(e) = recovery::save(&take.root, &self.kind, &take.markers) {
+                eprintln!("标记暂存在内存中，无法写入恢复记录 · {e}");
+            }
+        }
+    }
+
+    pub fn marks(&self) -> usize {
+        self.saved.as_ref().map_or(0, |p| p.markers.len())
+            + self.active.as_ref().map_or(0, |take| take.markers.len())
+    }
+
+    pub fn toggle_pause(&mut self) -> Result<()> {
+        if self.active.is_some() {
+            return self.finish_take();
+        }
+        let project = self.saved.as_ref().ok_or("首段录制未完成，请重新开始。")?;
+        // Each take remains independently recoverable even if the app exits
+        // before the outer manifest can be atomically replaced.
+        let name = format!("take-{:04}", project.sources.len() + 1);
+        let root = manifest::create_package(&project.root.join("media"), Some(&name))?;
+        self.active = Some(Take::start(&self.config, root, &self.kind)?);
+        Ok(())
+    }
+
+    fn finish_take(&mut self) -> Result<()> {
+        let Some(mut take) = self.active.take() else {
+            return Ok(());
+        };
+        let stopped = take.recorder.stop();
+        // A failed encoder may still have completed readable MOV fragments.
+        let mut part = match manifest::finish(&take.root, &self.kind, &take.markers) {
+            Ok(p) => p,
+            Err(error) => {
+                return Err(format!(
+                    "{} · {}",
+                    stopped.err().unwrap_or(error),
+                    take.root.display()
+                ))
+            }
+        };
+        if let Some(project) = &mut self.saved {
+            recovery::join(project, part)?;
+        } else {
+            if self.desktop_style {
+                crate::scene::apply_mac_defaults(&mut part);
+                // The recorder has already applied the selected camera mirror.
+                part.scene.camera_mirrored = false;
+                part.save()?;
+            }
+            self.saved = Some(part);
+        }
+        stopped.map_err(|e| format!("{e} · 已保留可读取的片段。"))
+    }
+
+    pub fn stop(mut self) -> Result<Project> {
+        self.finish_take()?;
+        self.saved
+            .take()
+            .ok_or_else(|| "没有可用的录制片段。".to_string())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.finish_take();
+    }
+}

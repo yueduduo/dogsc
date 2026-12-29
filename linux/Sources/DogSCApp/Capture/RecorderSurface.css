@@ -1,0 +1,48 @@
+#recorder, .recorder-card {
+  font-family: "Alibaba PuHuiTi 3.0", "Noto Sans CJK SC", sans-serif;
+  font-size: 13px;
+  color: #181c24;
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px rgba(24,28,36,0.10);
+}
+#recorder.night, .recorder-card.night {color: #f4f6f9; background: #141414; box-shadow:inset 0 0 0 1px rgba(244,246,249,0.10);}
+#recorder button, .recorder-card button {
+  background:transparent; color:inherit; border:0; margin:0; padding:0;
+  min-width:0; min-height:0; box-shadow:none; text-shadow:none; -gtk-icon-shadow:none;
+  border-radius:10px;outline-color:rgba(21,95,197,0.4);outline-offset:-3px;
+}
+#recorder button image, .recorder-card button image {margin:0;padding:0;}
+#recorder button:hover, .recorder-card button:hover {background:rgba(21,95,197,0.10);}
+#recorder.night button:hover, .recorder-card.night button:hover {background:rgba(136,195,255,0.10);}
+#recorder button:active, .recorder-card button:active {background:rgba(21,95,197,0.16);}
+#recorder button.take, #recorder button.take:hover, #recorder button.take:active {background:transparent;}
+#recorder .accent, .recorder-card .accent {color:#155fc5;}
+#recorder.night .accent, .recorder-card.night .accent {color:#88c3ff;}
+#recorder .off {color:#68717d;}
+#recorder.night .off {color:#939daa;}
+#recorder .muted, .recorder-card .muted {color:#5b626d;}
+#recorder.night .muted, .recorder-card.night .muted {color:#aab2bd;}
+#recorder button.mode label {font-size:13px;font-weight:600;}
+#recorder .clock {font-family:"DejaVu Sans Mono",monospace;font-size:15px;font-weight:600;letter-spacing:-1px;}
+#recorder .compact .clock {font-size:13px;}
+#recorder separator, .recorder-card separator {background:rgba(24,28,36,0.10);min-width:1px;min-height:1px;}
+#recorder.night separator, .recorder-card.night separator {background:rgba(244,246,249,0.10);}
+#recorder .progress {font-weight:600;}
+.recorder-card {padding:0; border:0;}
+.recorder-card .card-title {font-size:14px;font-weight:600;}
+.recorder-card button {padding:5px 10px;min-height:22px;}
+.recorder-card button.dismiss {background:rgba(104,113,125,0.10);padding:0;border-radius:12px;min-width:24px;min-height:24px;}
+.recorder-card button.menu-row {padding:5px 8px;min-height:22px;}
+.recorder-card button.menu-row .muted {font-size:12px;}
+.recorder-card button.selected {background:rgba(21,95,197,0.10);color:#155fc5;}
+.recorder-card.night button.selected {color:#88c3ff;}
+.recorder-card button.primary {background:#155fc5;color:white;padding:5px 18px;min-height:24px;font-weight:600;}
+.recorder-card button.primary:hover {background:#226cd2;}
+.recorder-card.night button.primary {background:#88c3ff;color:#09182f;}
+.recorder-card combobox button, .recorder-card filechooserbutton button {background:rgba(104,113,125,0.08);min-height:20px;}
+.recorder-card checkbutton {padding:5px 0;}
+.recorder-card checkbutton check {border-radius:5px;}
+.recorder-card checkbutton check:checked, .recorder-card switch:checked {background:#155fc5;border-color:#155fc5;color:white;}
+.recorder-card .key-hint {font-size:11px;}
+.recorder-card .memo {border-radius:9px;background:#f2f2f2;color:#181c24;}

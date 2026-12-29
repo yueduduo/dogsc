@@ -1,0 +1,18 @@
+#dogsc-tour {
+  background: #fcfcfc; color: #181c24; border: 1px solid rgba(24,28,36,0.12);
+  font-family: "Alibaba PuHuiTi 3.0", "Noto Sans CJK SC", sans-serif; font-size: 13px;
+}
+#dogsc-tour .dim-label { color: #5b626d; opacity: 1; }
+#dogsc-tour .caption { font-size: 11px; font-weight: 500; color: #68717d; }
+#dogsc-tour .tour-heading { font-weight: bold; font-size: 21px; }
+#dogsc-tour .tour-body { font-size: 13px; }
+#dogsc-tour button {
+  font-size: 12px; border-radius: 8px; font-weight: 500; background: #eeeef0; color: #181c24;
+  border: 0; box-shadow: none; text-shadow: none; padding: 3px 14px; min-height: 23px;
+}
+#dogsc-tour button:disabled { opacity: 0.50; }
+#dogsc-tour button:hover { background: #e6e7ea; }
+#dogsc-tour button.suggested-action { background: #155fc5; color: #fff; }
+#dogsc-tour button.suggested-action:hover { background: #0953ad; }
+#dogsc-tour .dialog-action-area { padding: 4px 16px 14px; }
+#dogsc-tour .tour-icon { color: #155fc5; }

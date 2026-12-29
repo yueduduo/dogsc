@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DogSC · 剪辑台对照</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#f3f5f8; color:#172136; font:15px/1.6 system-ui,sans-serif }
+  main { width:min(calc(100% - 32px),1170px); margin:clamp(16px,4vh,42px) auto }
+  header,footer,nav { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+  header,footer { justify-content:space-between }
+  h1 { font-size:21px; margin:0; font-weight:650 }
+  h1 span { color:#155fc5; margin-right:.6em }
+  nav { gap:2px; padding:3px; background:#e7ebf0; border-radius:11px }
+  button { appearance:none; background:none; border:none; color:inherit; border-radius:8px;
+           padding:6px 14px; font:500 14px/1.5 system-ui,sans-serif; cursor:pointer }
+  button[aria-pressed=true] { background:white; color:#1258b5; box-shadow:0 1px 4px #10274616 }
+  figure { margin:18px 0 14px; position:relative; box-shadow:0 4px 24px #0c234512;
+           border-radius:9px; overflow:hidden; --cut:50%; background:white }
+  img { width:100%; height:auto; display:block; user-select:none }
+  #mac,input { position:absolute; inset:0 }
+  #mac { clip-path:inset(0 calc(100% - var(--cut)) 0 0) }
+  input { width:100%; height:100%; opacity:0; margin:0; cursor:ew-resize; touch-action:pan-y }
+  figure:focus-within { outline:3px solid #80b9ff; outline-offset:3px }
+  #bar { position:absolute; inset:0 auto 0 var(--cut); width:2px; transform:translateX(-50%);
+         background:white; border-left:1px solid #155fc5; box-shadow:0 0 5px #15293888; pointer-events:none }
+  #bar::after { content:"↔"; font-size:20px; text-align:center; position:absolute; top:50%; left:50%;
+                transform:translate(-50%,-50%); width:36px; line-height:36px; color:white;
+                background:#155fc5; border-radius:50%; border:2px solid white }
+  footer { font-size:14px; color:#52617b }
+  output { font-variant-numeric:tabular-nums; font-weight:550; color:#155fc5 }
+  p { font-size:13px; color:#53647b }
+  a { color:inherit }
+</style>
+<main>
+  <header>
+    <h1><span>DogSC</span>剪辑台对照</h1>
+    <nav aria-label="显示模式">
+      <button data-share="100">macOS</button>
+      <button data-share="50" aria-pressed="true">左右对照</button>
+      <button data-share="0">Ubuntu 20.04</button>
+    </nav>
+  </header>
+  <figure>
+    <img src="images/editor.png" alt="Ubuntu 20.04 版，素材是首次运行引导" width="1170" height="765">
+    <img id="mac" src="../../docs/images/editor.png" alt="macOS 版，素材是山野来信" width="1170" height="765">
+    <span aria-hidden="true" id="bar"></span>
+    <input id="slider" type="range" min="0" max="100" value="50" aria-label="左侧 macOS 占比">
+  </figure>
+  <footer>
+    <output for="slider"></output>
+    拖动分界线或用左右方向键调节，Home 和 End 切换整图。
+  </footer>
+  <p>两边均按 1170 × 765 的逻辑尺寸展示，时间线为 9 秒，播放头在 2.82 秒。
+     <a href="../../docs/images/editor.png">上游 macOS 截图</a>为两倍分辨率，
+     <a href="images/editor.png">Ubuntu 实拍</a>取自 Xvfb 中运行的 GTK 窗口。
+     两端素材和字幕内容不同，这里用来对照控件布局、配色与间距。</p>
+</main>
+<script>
+  const slider = document.querySelector('input');
+  const buttons = document.querySelectorAll('button');
+  function display(value) {
+    const split = value > 0 && value < 100;
+    slider.value = value;
+    document.querySelector('figure').style.setProperty('--cut', value + '%');
+    document.querySelector('#bar').hidden = !split;
+    const label = 'macOS ' + value + '%　·　Ubuntu ' + (100 - value) + '%';
+    document.querySelector('output').value = label;
+    slider.setAttribute('aria-valuetext', label);
+    for (const button of buttons) {
+      button.setAttribute('aria-pressed', Number(button.dataset.share) === (split ? 50 : value));
+    }
+  }
+  for (const button of buttons) button.onclick = () => display(Number(button.dataset.share));
+  slider.oninput = () => display(slider.valueAsNumber);
+  display(50);
+</script>
+</html>

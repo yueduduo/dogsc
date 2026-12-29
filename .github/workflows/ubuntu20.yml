@@ -1,0 +1,70 @@
+name: Ubuntu 20.04
+
+on:
+  push:
+    paths:
+      - 'linux/**'
+      - 'Sources/MotionPixels/**'
+      - 'Resources/AppIconMaster.png'
+      - 'Resources/Fonts/**'
+      - 'Resources/en.lproj/Localizable.strings'
+      - 'Resources/Support/Soundtrack/Interaction/**'
+      - 'LICENSE'
+      - '.github/workflows/ubuntu20.yml'
+  pull_request:
+    paths:
+      - 'linux/**'
+      - 'Sources/MotionPixels/**'
+      - 'Resources/AppIconMaster.png'
+      - 'Resources/Fonts/**'
+      - 'Resources/en.lproj/Localizable.strings'
+      - 'Resources/Support/Soundtrack/Interaction/**'
+      - 'LICENSE'
+      - '.github/workflows/ubuntu20.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 45
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install Focal libraries and isolated test devices
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential clang pkg-config desktop-file-utils \
+            libgtk-3-dev libfontconfig1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
+            gstreamer1.0-pulseaudio ffmpeg fonts-noto-cjk pulseaudio pulseaudio-utils \
+            x11-xserver-utils x11-utils xvfb xauth util-linux xdg-utils dbus
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compare Rust pixel processing with the original C implementation
+        working-directory: linux
+        run: ./Tools/check-pixels.sh
+      - name: Test capture, editing, and export
+        working-directory: linux
+        run: dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' cargo test --locked -- --test-threads=1
+      - name: Build and verify Debian package
+        working-directory: linux
+        run: |
+          cargo build --release --locked --bins
+          ./build-app.sh --no-build
+          ./Tools/check-package.sh dist/dogsc_*.deb
+          ./Tools/smoke-test.sh dist/dogsc_*.deb
+          dpkg -i dist/dogsc_*.deb
+          DOGSC_TEST_BIN_DIR=/usr/bin cargo test --locked --test cli -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dogsc-ubuntu20-amd64
+          path: linux/dist/dogsc_*.deb
+          if-no-files-found: error

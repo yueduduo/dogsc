@@ -1,0 +1,201 @@
+/* SkyInk light and dark values from the Swift design system. Keep these
+   selectors local to the editor, including when several documents are open. */
+@define-color dog_page #f2f2f2;
+@define-color dog_sheet #fcfcfc;
+@define-color dog_body #3c424b;
+@define-color dog_ink #181c24;
+@define-color dog_muted #5b626d;
+@define-color dog_mark #68717d;
+@define-color dog_blue #155fc5;
+@define-color dog_rule rgba(24,28,36,0.10);
+@define-color dog_well rgba(24,28,36,0.058);
+@define-color dog_wash rgba(21,95,197,0.10);
+
+#dogsc-editor, #dogsc-editor headerbar, #dogsc-editor viewport,
+#dogsc-editor scrolledwindow, #dogsc-editor list {
+  background: @dog_sheet;
+  color: @dog_ink;
+  font-family: "Alibaba PuHuiTi 3.0", "Noto Sans CJK SC", sans-serif;
+  font-size: 11px;
+}
+#dogsc-editor decoration {
+  box-shadow: none; padding: 0; border: 0; margin: 0; border-radius: 10px;
+}
+#dogsc-editor headerbar {
+  min-height: 40px; padding: 0 9px;
+  border: none; border-bottom: 1px solid @dog_rule; border-radius: 10px 10px 0 0;
+  box-shadow: none; text-shadow: none;
+}
+#dogsc-editor .project-title { font-size: 11px; font-weight: 600; color: @dog_ink; }
+#dogsc-editor .timecode {
+  font-family: "DejaVu Sans Mono", monospace; font-weight: bold; font-size: 10px;
+}
+#dogsc-editor .heading { font-size: 12px; font-weight: bold; margin: 2px 0 7px; }
+#dogsc-editor .dim-label { opacity: 1; color: @dog_mark; }
+#dogsc-editor separator { min-height: 1px; min-width: 1px; background: @dog_rule; }
+#dogsc-editor paned > separator {
+  min-height: 1px; background: @dog_rule; background-image: none; box-shadow: none;
+}
+#dogsc-editor paned > separator:hover { background: alpha(@dog_blue,0.35); }
+#dogsc-editor button {
+  background: @dog_well; border: 0; border-radius: 7px;
+  box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
+  color: @dog_body; padding: 2px 8px;
+  min-width: 14px; min-height: 19px; font-size: 11px; font-weight: 500;
+  transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+#dogsc-editor button image { margin: 0; padding: 0; -gtk-icon-shadow: none; }
+#dogsc-editor button.item, #dogsc-editor #tools button,
+#dogsc-editor #rail button, #dogsc-editor #stage button,
+#dogsc-editor headerbar button:not(.primary) { background: transparent; }
+#dogsc-editor button.icon-button, #dogsc-editor #tools button.icon-button {
+  padding: 1px 4px; min-height: 20px; min-width: 15px; color: @dog_muted;
+}
+#dogsc-editor button:hover, #dogsc-editor #rail button:hover, #dogsc-editor #tools button:hover,
+#dogsc-editor headerbar button:hover, #dogsc-editor #stage button:hover { background: @dog_well; color: @dog_ink; }
+#dogsc-editor button:active { background: alpha(@dog_ink,0.11); }
+#dogsc-editor button.selected, #dogsc-editor button:checked, #dogsc-editor #stage button:checked,
+#dogsc-editor #tools button:checked, #dogsc-editor headerbar button:checked { background: @dog_wash; color: @dog_blue; }
+#dogsc-editor button.primary {
+  background: @dog_blue; color: white; padding: 3px 12px; min-height: 20px; font-weight: 600;
+  border-radius: 8px;
+}
+#dogsc-editor button.primary:hover { background: #0953ad; color: white; }
+#dogsc-editor button.remove-cue { background: transparent; color: #b6352c; }
+#dogsc-editor button.remove-cue:hover { background: rgba(182,53,44,0.07); }
+#dogsc-editor button:disabled, #dogsc-editor #tools button:disabled { color: alpha(@dog_mark,0.52); }
+#dogsc-editor button.primary:disabled { background: alpha(@dog_blue,0.35); color: white; }
+#dogsc-editor #traffic button.traffic {
+  padding: 0; margin: 0; min-height: 10px; min-width: 10px;
+  border-radius: 100%; background: #c3c4c6; color: transparent;
+}
+#dogsc-editor #traffic:hover button.traffic.close { background: #ff5f57; color: #77180e; }
+#dogsc-editor #traffic:hover button.traffic.minimize { background: #ffbd2e; color: #805500; }
+#dogsc-editor #traffic:hover button.traffic.maximize { background: #28c840; color: #075d15; }
+
+#dogsc-editor #rail {
+  background: white; border-right: 1px solid @dog_rule; padding: 6px 4px;
+}
+#dogsc-editor #rail button {
+  padding: 0; min-width: 36px; min-height: 27px; border-radius: 9px;
+  font-size: 10px; font-weight: 500; color: @dog_body;
+}
+#dogsc-editor #rail button.rail-button { min-height: 42px; }
+#dogsc-editor #rail button.selected { background: #ebf0f9; color: @dog_blue; font-weight: 600; }
+#dogsc-editor #stage {
+  background: @dog_page; padding: 14px 16px 9px;
+  border-left: 1px solid @dog_rule; border-right: 1px solid @dog_rule;
+}
+#dogsc-editor #stage button { min-height: 19px; font-size: 10px; }
+#dogsc-editor #stage #play {
+  min-height: 27px; min-width: 27px; padding: 0;
+  background: @dog_ink; color: white; border-radius: 100%;
+}
+#dogsc-editor #stage #play:hover { background: #313845; }
+#dogsc-editor #transport, #dogsc-editor #preview-tools { color: @dog_muted; }
+#dogsc-editor #preview-tools {margin-top: 6px;}
+#dogsc-editor #tools {
+  border-bottom: 1px solid @dog_rule; background: @dog_sheet; padding: 5px 8px; min-height: 25px;
+}
+#dogsc-editor #tools .ai { font-weight: 600; color: @dog_ink; }
+#dogsc-editor #tools .shortcut { color: @dog_muted; }
+#dogsc-editor .group, #dogsc-editor .segmented {
+  border-radius: 7px; background: @dog_well; padding: 2px;
+}
+#dogsc-editor .group button, #dogsc-editor .segmented button { background: transparent; padding: 0 6px; }
+#dogsc-editor .group button:checked, #dogsc-editor .segmented button:checked,
+#dogsc-editor #tools .group button:checked, #dogsc-editor #stage .group button:checked {
+  background: white; color: @dog_ink; border-radius: 6px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+}
+#dogsc-editor #hint { font-size: 10px; color: @dog_mark; margin: 1px 9px; }
+#dogsc-editor #overview { background: @dog_sheet; }
+#dogsc-editor entry, #dogsc-editor textview text, #dogsc-editor spinbutton, #dogsc-editor combobox button {
+  font-size: 11px; min-height: 21px; border: 0; border-radius: 6px;
+  background: @dog_well; box-shadow: none; text-shadow: none;
+  color: @dog_ink; caret-color: @dog_blue; padding: 0 7px;
+}
+#dogsc-editor entry:focus, #dogsc-editor spinbutton:focus { box-shadow: inset 0 0 0 1px alpha(@dog_blue,0.62); }
+#dogsc-editor spinbutton entry, #dogsc-editor spinbutton button {
+  padding: 0 3px; background: transparent; border: 0; min-width: 13px; min-height: 20px;
+}
+#dogsc-editor spinbutton button:hover { color: @dog_blue; }
+#dogsc-editor scale { padding: 4px 5px; margin: 0; min-height: 10px; }
+#dogsc-editor scale contents { min-height: 2px; }
+#dogsc-editor scale trough, #dogsc-editor scale highlight {
+  border: 0; border-radius: 5px; background: alpha(@dog_ink,0.14);
+  min-height: 2px; box-shadow: none;
+}
+#dogsc-editor scale highlight { background: @dog_blue; }
+#dogsc-editor scale slider {
+  min-height: 10px; min-width: 10px; background: white; border: 1px solid alpha(@dog_ink,0.08);
+  border-radius: 100%; margin: -5px; box-shadow: 0 1px 3px rgba(0,0,0,0.16);
+}
+#dogsc-editor scale slider:hover { border-color: alpha(@dog_blue,0.45); }
+#dogsc-editor switch {
+  min-width: 23px; min-height: 13px; background: #c8c9cc; border: 0;
+  border-radius: 12px; color: transparent; padding: 0;
+}
+#dogsc-editor switch:checked { background: @dog_blue; }
+#dogsc-editor switch slider {
+  min-width: 11px; min-height: 11px; margin: 1px; padding: 0;
+  border: none; border-radius: 100%; background: white; box-shadow: 0 1px 2px rgba(0,0,0,0.16);
+}
+#dogsc-editor switch image { color: transparent; -gtk-icon-shadow: none; }
+#dogsc-editor scrollbar { background: transparent; border: none; }
+#dogsc-editor scrollbar slider { min-width: 4px; min-height: 4px; background: alpha(@dog_mark,0.36); border: 0; border-radius: 4px; }
+#dogsc-editor checkbutton check { min-height: 12px; min-width: 12px; border-radius: 4px; }
+#dogsc-editor checkbutton check:checked { background: @dog_blue; border-color: @dog_blue; color: white; }
+
+#dogsc-editor.dark, #dogsc-editor.dark headerbar, #dogsc-editor.dark viewport,
+#dogsc-editor.dark #rail, #dogsc-editor.dark scrolledwindow, #dogsc-editor.dark #tools,
+#dogsc-editor.dark list, #dogsc-editor.dark #overview {
+  background: #141414; color: #f4f6f9; border-color: rgba(244,246,249,0.12);
+}
+#dogsc-editor.dark #stage { background: #0a0a0a; color: #cfd4db; border-color: #282828; }
+#dogsc-editor.dark #hint, #dogsc-editor.dark .dim-label { color: #aab2bd; }
+#dogsc-editor.dark .project-title { color: #f4f6f9; }
+#dogsc-editor.dark button:not(.primary):not(.traffic), #dogsc-editor.dark textview text,
+#dogsc-editor.dark entry, #dogsc-editor.dark spinbutton { color: #cfd4db; background: #222; }
+#dogsc-editor.dark button.item, #dogsc-editor.dark #rail button, #dogsc-editor.dark #tools button,
+#dogsc-editor.dark #stage button, #dogsc-editor.dark headerbar button:not(.primary) { background: transparent; }
+#dogsc-editor.dark #stage #play, #dogsc-editor.dark button.primary { background: #88c3ff; color: #09182f; }
+#dogsc-editor.dark button:not(.traffic):hover, #dogsc-editor.dark #rail button.selected,
+#dogsc-editor.dark button.selected, #dogsc-editor.dark #stage button:checked { color: #88c3ff; background: #233143; }
+#dogsc-editor.dark button:disabled { color: #686e78; }
+#dogsc-editor.dark scale trough { background: #3b3b3b; }
+#dogsc-editor.dark scale highlight, #dogsc-editor.dark switch:checked { background: #88c3ff; }
+#dogsc-editor.dark button.remove-cue { color: #ff9388; }
+
+/* The Mac header uses a 26 px action inside a 40 px bar. GTK otherwise
+   stretches the action and applies the window manager's default padding. */
+#dogsc-editor headerbar button.primary {
+  margin: 7px 0; padding: 0 9px; min-height: 26px; min-width: 39px;
+}
+#dogsc-editor .panel-heading button { background: transparent; color: @dog_muted; padding: 0; min-width: 17px; }
+#dogsc-editor .panel-heading button:hover { background: @dog_well; color: @dog_ink; }
+#dogsc-editor .panel-title { font-weight: 600; font-size: 12px; }
+#dogsc-editor #tools button.icon-button { min-width: 15px; padding: 0 2px; min-height: 20px; }
+#dogsc-editor #tools button.track-visibility { color: @dog_blue; background: @dog_wash; }
+#dogsc-editor #tools button.ai { color: @dog_ink; }
+#dogsc-editor #stage #preview-tools button.global { color: @dog_blue; }
+#dogsc-editor #tools .group button, #dogsc-editor #stage .group button {
+  min-width: 24px; min-height: 20px; padding: 0 1px; font-size: 10px;
+}
+#dogsc-editor #stage scale { padding: 4px 2px; }
+#dogsc-editor #stage #transport scale { margin-left: 1px; }
+#dogsc-editor #stage scale slider { min-height: 9px; min-width: 9px; }
+#dogsc-editor #stage scale highlight { margin: 0; padding: 0; }
+#dogsc-editor #stage #seekbar { padding: 8px 2px 0; }
+#dogsc-editor #stage #seekbar slider {
+  opacity: 0; background: transparent; border-color: transparent; box-shadow: none;
+}
+#dogsc-editor #stage #seekbar slider:hover, #dogsc-editor #stage #seekbar slider:active {
+  opacity: 1; background: white; border-color: alpha(@dog_ink,0.08);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.16);
+}
+#dogsc-editor.dark #tools button.ai { color: #f4f6f9; }
+#dogsc-editor.dark #tools button.track-visibility, #dogsc-editor.dark #stage #preview-tools button.global {
+  color: #88c3ff;
+}
+#dogsc-editor.dark .panel-heading button { color: #aab2bd; background: transparent; }

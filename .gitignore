@@ -23,3 +23,7 @@ DerivedData/
 /open-check-project.command
 /AGENTS.md
 /Tests/
+
+# Ubuntu desktop port
+/linux/dist/
+/linux/target/
