@@ -286,7 +286,7 @@ pub(super) fn open_recorder(cx: &mut App) -> Result<()> {
         WindowOptions {
             titlebar: None,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            kind: WindowKind::Normal,
+            kind: WindowKind::Floating,
             window_decorations: Some(WindowDecorations::Client),
             window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some("dogsc".into()),
@@ -346,6 +346,8 @@ impl Recorder {
     }
     fn new(anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("DogSC · 录制条");
+        selection::initialize(window);
+        selection::place(window, anchor);
         cx.defer_in(window, |this, w, cx| {
             selection::initialize(w);
             this.layout(w, cx);

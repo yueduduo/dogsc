@@ -11,6 +11,17 @@ use x11rb::{
 pub(super) fn initialize(w: &Window) {
     placement::set_icon(Some(title(w)));
     set_above(w, true);
+    // Keep standalone floating windows (like the recorder bar) centered via
+    // _NET_WM_WINDOW_TYPE_DIALOG without forcing a modal-sheet attachment to
+    // the editor when toggled alongside it.
+    if w.window_handle().downcast::<Recorder>().is_some() {
+        let Some(id) = xid(w) else { return };
+        if let Ok((conn, _)) = x11rb::connect(None) {
+            let _ = conn
+                .delete_property(id, AtomEnum::WM_TRANSIENT_FOR.into())
+                .map(|c| c.check());
+        }
+    }
 }
 pub(super) fn set_above(w: &Window, above_windows: bool) {
     use x11rb::protocol::xproto::{ClientMessageEvent, EventMask, PropMode};
