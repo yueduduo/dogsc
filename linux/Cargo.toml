@@ -7,6 +7,8 @@ license = "MIT"
 description = "DogSC desktop recorder and timeline editor for Ubuntu 20.04"
 
 [dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["x11"] }
+image = { version = "0.25", default-features = false }
 gtk = { version = "0.18", features = ["v3_24"] }
 gdk = "0.18"
 gio = "0.18"
@@ -51,3 +53,22 @@ path = "Tests/RecorderCoreTests/ProjectTests.rs"
 [[test]]
 name = "cli"
 path = "Tests/DogSCAppTests/cli.rs"
+
+[[example]]
+name = "index-video"
+path = "Tools/IndexVideo.rs"
+
+[patch.crates-io]
+xim-ctext = { path = "Support/xim-ctext" }
+xattr = { path = "Support/xattr" }
+
+[[example]]
+name = "gpui-check"
+path = "Tools/GpuiCheck.rs"
+
+[dev-dependencies]
+xim-ctext = "0.3"
+
+[[test]]
+name = "xim"
+path = "Tests/DogSCAppTests/XimTests.rs"

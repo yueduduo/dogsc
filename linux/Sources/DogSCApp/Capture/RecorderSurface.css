@@ -33,7 +33,7 @@
 .recorder-card .card-title {font-size:14px;font-weight:600;}
 .recorder-card button {padding:5px 10px;min-height:22px;}
 .recorder-card button.dismiss {background:rgba(104,113,125,0.10);padding:0;border-radius:12px;min-width:24px;min-height:24px;}
-.recorder-card button.menu-row {padding:5px 8px;min-height:22px;}
+.recorder-card button.menu-row {padding:4px 8px;min-height:22px;}
 .recorder-card button.menu-row .muted {font-size:12px;}
 .recorder-card button.selected {background:rgba(21,95,197,0.10);color:#155fc5;}
 .recorder-card.night button.selected {color:#88c3ff;}
@@ -46,3 +46,28 @@
 .recorder-card checkbutton check:checked, .recorder-card switch:checked {background:#155fc5;border-color:#155fc5;color:white;}
 .recorder-card .key-hint {font-size:11px;}
 .recorder-card .memo {border-radius:9px;background:#f2f2f2;color:#181c24;}
+#recorder-memo button {padding:0;min-height:0;min-width:0;}
+#recorder-memo button.play {background:#155fc5;color:white;border-radius:13px;}
+#recorder-memo.night button.play {background:#88c3ff;color:#09182f;}
+#recorder-memo button.play:disabled {opacity:0.4;}
+#recorder-memo combobox button {padding:0 6px;min-height:28px;}
+#recorder-memo textview, #recorder-memo textview text {background:transparent;color:inherit;}
+#recorder-memo textview text selection {background:#155fc5;color:white;}
+#recorder-memo entry {border:0;border-radius:8px;box-shadow:none;background:rgba(104,113,125,0.1);color:inherit;}
+#recorder-shortcut {border-radius:13px;font-size:12px;font-weight:500;}
+#recorder-shortcut button {min-width:0;min-height:0;padding:0;border-radius:13px;}
+#recording-complete, #recording-saved {border-radius:18px;}
+#recording-complete button {padding:0;min-width:0;min-height:0;border-radius:8px;}
+#recording-complete .muted {font-size:12px;}
+#recording-complete button.repeat {font-size:12px;font-weight:500;}
+#recording-complete button.primary {background:#2174bd;}
+#recording-complete button.primary:hover {background:#1b67ad;}
+#recording-complete.night button.primary {background:#88c3ff;}
+#recording-complete button.primary, #recording-complete button.soft {padding:0 9px;min-height:32px;font-weight:600;}
+#recording-complete button.soft, #recording-saved button.soft {background:rgba(104,113,125,0.08);}
+#recording-complete button.soft:hover {background:rgba(104,113,125,0.16);}
+#recording-complete button.review-play {border-radius:15px;background:#181c24;color:white;}
+#recording-complete.night button.review-play {background:#f4f6f9;color:#141414;}
+#recording-complete .poster {background:rgba(104,113,125,0.08);border-radius:10px;}
+#recording-complete scale highlight, #recorder-memo scale highlight {background:#155fc5;border:0;}
+#recording-complete progressbar trough, #recording-complete progressbar progress {min-height:2px;border:0;}

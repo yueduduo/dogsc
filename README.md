@@ -4,7 +4,7 @@
 
 <h1 align="center">DogSC</h1>
 
-<p align="center"><a href="linux/README.md"><strong>Ubuntu 20.04 · Rust 桌面版</strong></a> · <a href="linux/PARITY.md">功能与验证范围</a></p>
+<p align="center"><a href="linux/README.md"><strong>Ubuntu 20.04 · Rust + GPUI 桌面版</strong></a> · <a href="linux/PARITY.md">功能与验证范围</a></p>
 
 <p align="center">
   <strong>为 Mac 打造的开源录屏与剪辑工具</strong><br>

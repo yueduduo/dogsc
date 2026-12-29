@@ -34,7 +34,6 @@ fn socket_path(project: &Path) -> io::Result<PathBuf> {
 }
 
 pub(crate) struct Listener {
-    path: PathBuf,
     source: Option<glib::SourceId>,
 }
 
@@ -43,7 +42,6 @@ impl Drop for Listener {
         if let Some(source) = self.source.take() {
             source.remove();
         }
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -90,21 +88,57 @@ pub(crate) fn listen(
     project: &Path,
     mut call: impl FnMut(u64, &Value) -> Result<Value> + 'static,
 ) -> io::Result<Listener> {
-    let path = socket_path(project)?;
-    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-        fs::remove_file(&path)?; // stale socket left by an unclean exit
-    }
-    let listener = UnixListener::bind(&path)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    listener.set_nonblocking(true)?;
-    let mut next = 0;
-    let mut peers = Vec::new();
+    let mut endpoint = Endpoint::bind(project)?;
     let source = glib::timeout_add_local(Duration::from_millis(30), move || {
+        endpoint.poll(&mut call);
+        glib::ControlFlow::Continue
+    });
+    Ok(Listener {
+        source: Some(source),
+    })
+}
+
+/// Nonblocking transport usable from either desktop event loop.
+pub(crate) struct Endpoint {
+    path: PathBuf,
+    listener: UnixListener,
+    next: u64,
+    peers: Vec<Peer>,
+}
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+impl Endpoint {
+    pub(crate) fn bind(project: &Path) -> io::Result<Self> {
+        let path = socket_path(project)?;
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+            fs::remove_file(&path)?; // stale socket left by an unclean exit
+        }
+        let listener = UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+
+        Ok(Self {
+            path,
+            listener,
+            next: 0,
+            peers: vec![],
+        })
+    }
+    pub(crate) fn poll(&mut self, mut call: impl FnMut(u64, &Value) -> Result<Value>) {
+        let Self {
+            listener,
+            peers,
+            next,
+            ..
+        } = self;
         if let Ok((socket, _)) = listener.accept() {
             if peers.len() < 8 && socket.set_nonblocking(true).is_ok() {
-                next += 1;
+                *next += 1;
                 peers.push(Peer {
-                    id: next,
+                    id: *next,
                     socket,
                     input: vec![],
                     output: vec![],
@@ -123,12 +157,7 @@ pub(crate) fn listen(
             }
             Err(_) => false,
         });
-        glib::ControlFlow::Continue
-    });
-    Ok(Listener {
-        path,
-        source: Some(source),
-    })
+    }
 }
 
 /// Scoped to this connection. Never replay a request after a disconnect or

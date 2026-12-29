@@ -1,0 +1,302 @@
+//! GStreamer owns the playback clock. Only upload a new texture for a changed
+//! video frame or canvas. Retire replaced atlas entries after presentation.
+use super::*;
+use crate::{
+    editor::{
+        self,
+        audio::Mixer,
+        playback::{Preview, Role},
+        video::Layers,
+    },
+    scene,
+};
+use gdk_pixbuf::Pixbuf;
+use std::{collections::HashMap, rc::Rc};
+
+#[derive(Default)]
+pub(super) struct Player {
+    playback: Preview,
+    audio: Mixer,
+    layers: Layers,
+    cache: HashMap<PathBuf, Option<Pixbuf>>,
+    project: Option<(String, Rc<Project>)>,
+    rendered: Option<(u64, bool, bool, u32)>,
+    skim: Option<f64>,
+    rate: f64,
+    volume: f32,
+}
+impl Workspace {
+    pub(super) fn seek(&mut self, at: f64) {
+        self.timeline.skim = None;
+        self.player.skim = None;
+        self.position = at.clamp(0., self.project.duration());
+        self.player.rate = self.controls.rate;
+        self.player.volume = self.volume;
+        if let Err(e) = self.player.playback.seek(
+            &self.project,
+            self.position,
+            self.playing,
+            self.controls.rate,
+            self.volume.into(),
+        ) {
+            self.status = e;
+            self.playing = false;
+        }
+        self.player.rendered = None;
+    }
+    pub(super) fn toggle_play(&mut self) {
+        self.playing = !self.playing;
+        self.seek(
+            if self.playing && self.position >= self.project.duration() {
+                0.
+            } else {
+                self.position
+            },
+        );
+    }
+    pub(super) fn poll_player(&mut self, window: &mut Window) -> bool {
+        if self.controls.rate != self.player.rate {
+            self.seek(self.position);
+        }
+        if self.volume != self.player.volume {
+            self.player
+                .playback
+                .volume(&self.project, self.index(), self.volume.into());
+            self.player.volume = self.volume;
+        }
+        // Hover previews must not move the edit point or change what a
+        // shortcut edits. Seek back when leaving the timeline.
+        let skim = self
+            .timeline
+            .skim
+            .filter(|_| !self.playing && !self.settings && !self.export.visible);
+        if self.player.skim != skim {
+            self.player.skim = skim;
+            if let Err(e) = self.player.playback.seek(
+                &self.project,
+                skim.unwrap_or(self.position),
+                false,
+                self.controls.rate,
+                self.volume.into(),
+            ) {
+                self.status = e;
+            }
+        }
+        let (mut changed, end) = match self.player.playback.poll() {
+            Ok(r) => r,
+            Err(e) => {
+                self.player.playback = Preview::default();
+                self.playing = false;
+                self.status = e;
+                return true;
+            }
+        };
+        let at = self.player.playback.position();
+        if self.playing && (at.is_some() || end) {
+            let i = self.index();
+            let clip = &self.project.segments[i];
+            let start = self.project.segments[..i]
+                .iter()
+                .map(crate::project::Segment::length)
+                .sum::<f64>();
+            if end || at.is_some_and(|t| t >= clip.start + clip.duration - 1e-9) {
+                if i + 1 < self.project.segments.len() {
+                    self.seek(start + clip.length() + 1e-8)
+                } else if self.controls.looping {
+                    self.seek(0.)
+                } else {
+                    self.playing = false;
+                    self.seek(self.project.duration())
+                }
+            } else if let Some(t) = at {
+                self.position = start + ((t - clip.start) / clip.speed).clamp(0., clip.length());
+            }
+        }
+        let view_time = skim.unwrap_or(self.position);
+        let (target_width, target_height) = self.preview_bounds(window);
+        let requested = target_width.max(target_height) * self.layout.zoom * window.scale_factor();
+        // Round the backing store upwards to avoid rebuilding a 4K texture
+        // on every single pixel of a splitter drag.
+        let budget = if self.controls.fast {
+            720
+        } else {
+            ((requested / 128.).ceil() as u32 * 128).clamp(1024, 4096)
+        };
+        let player = &mut self.player;
+        if player
+            .project
+            .as_ref()
+            .is_none_or(|(revision, _)| revision != &self.revision)
+        {
+            player.cache.clear();
+            player.project = Some((self.revision.clone(), Rc::new(self.project.clone())));
+            player.rendered = None;
+        }
+        let live = self.playing && at.is_some();
+        if let Some((_, p)) = &player.project {
+            if let Err(e) = player.audio.sync(
+                p,
+                self.position,
+                live,
+                self.controls.rate,
+                self.volume.into(),
+            ) {
+                self.status = e;
+            }
+        }
+        match player
+            .layers
+            .sync(&self.project, view_time, live, self.controls.rate)
+        {
+            Ok(b) => changed |= b,
+            Err(e) => self.status = e,
+        }
+        let key = (
+            view_time.to_bits(),
+            self.controls.guides,
+            self.controls.fast,
+            budget,
+        );
+        if !changed && player.rendered == Some(key) {
+            return false;
+        }
+        player.rendered = Some(key);
+        if let Some(frame) = player.compose(
+            &self.project,
+            view_time,
+            self.controls.fast,
+            self.controls.guides,
+            budget,
+        ) {
+            if let Some(last) = self.frame.replace(frame) {
+                release_image(window, last);
+            }
+            true
+        } else {
+            changed
+        }
+    }
+    fn preview_bounds(&self, window: &Window) -> (f32, f32) {
+        let s = self.monitor_size(window);
+        let (w, h) = (f32::from(s.width), f32::from(s.height));
+        let (cw, ch) = scene::canvas_size(&self.project);
+        let scale = ((w - 32.).max(1.) / cw as f32).min((h - 27.).max(1.) / ch as f32);
+        (cw as f32 * scale, ch as f32 * scale)
+    }
+    pub(super) fn monitor(&mut self, win: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let c = palette(self.dark);
+        let (width, height) = self.preview_bounds(win);
+        let mut picture = div()
+            .relative()
+            .w(ui(width))
+            .h(ui(height))
+            .rounded(ui(8.))
+            .bg(rgb(c.well))
+            .overflow_hidden();
+        if let Some(frame) = &self.frame {
+            picture = picture.child(
+                img(frame.clone())
+                    .size_full()
+                    .rounded(ui(8.))
+                    .object_fit(ObjectFit::Contain),
+            );
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .pt(ui(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(c.bg))
+            .child(picture.child(self.motion_overlay(cx)))
+            .into_any_element()
+    }
+}
+
+impl Player {
+    fn bitmap(&mut self, path: &Path) -> Option<&Pixbuf> {
+        self.cache
+            .entry(path.to_owned())
+            .or_insert_with(|| Pixbuf::from_file_at_scale(path, 1920, 1080, true).ok())
+            .as_ref()
+    }
+    fn compose(
+        &mut self,
+        p: &Project,
+        t: f64,
+        fast: bool,
+        guides: bool,
+        budget: u32,
+    ) -> Option<Arc<RenderImage>> {
+        let source = self.playback.frame(Role::Main)?;
+        let (idx, stamp) = p.locate(t);
+        let src = &p.sources[p.segments[idx].source];
+        let (cw, ch) = scene::canvas_size(p);
+        let factor = f64::from(budget) / cw.max(ch);
+        let w = (cw * factor).round().max(1.) as i32;
+        let h = (ch * factor).round().max(1.) as i32;
+        let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, w, h).ok()?;
+        let cr = cairo::Context::new(&surface).ok()?;
+        let (canvas, screen) = scene::geometry(p, src, w.into(), h.into());
+        let (x, y, width, height) = screen;
+        let (left, top, sw, sh) = scene::source_view(p, src, t);
+        let rect = (
+            x - left * width / sw,
+            y - top * height / sh,
+            width / sw,
+            height / sh,
+        );
+        let bg = p
+            .scene
+            .background_image
+            .as_ref()
+            .and_then(|file| self.bitmap(&p.root.join(file)));
+        editor::composite_masks(&source, &p.masks, t);
+        scene::paint_screen(&cr, p, canvas, screen, bg, t, |context| {
+            editor::blit_quality(context, &source, rect, fast);
+            crate::cursor::paint(context, src, stamp, &p.cursor, rect);
+        });
+        if let Some(cam) = self.playback.frame(Role::Camera) {
+            let rect = scene::camera_rect(p, canvas, cam.width().into(), cam.height().into());
+            scene::paint_camera(&cr, p, canvas, rect, &cam);
+        }
+        self.layers.paint(&cr, p, t, canvas);
+        for sticker in p.stickers.iter().filter(|s| s.start <= t && t < s.end) {
+            if let Some(image) = self.bitmap(&sticker.image) {
+                editor::paint_sticker(&cr, image, &crate::title::pose(sticker, t), canvas);
+            }
+        }
+        for cue in p.cues.iter().filter(|c| c.start <= t && t < c.end) {
+            crate::export::subtitle::paint(
+                &cr,
+                &p.subtitle,
+                &cue.text,
+                canvas,
+                t - cue.start,
+                cue.end - cue.start,
+            );
+        }
+        if guides {
+            cr.set_source_rgba(1., 1., 1., 0.7);
+            cr.set_line_width(2.);
+            for f in [1. / 3., 2. / 3.] {
+                let x = f * f64::from(w);
+                let y = f * f64::from(h);
+                cr.move_to(x, 0.);
+                cr.line_to(x, h.into());
+                cr.move_to(0., y);
+                cr.line_to(w.into(), y);
+            }
+            let _ = cr.stroke();
+        }
+        drop(cr);
+        let mut bytes = surface.data().ok()?.to_vec();
+        for pixel in bytes.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        let frame = image::RgbaImage::from_raw(w as u32, h as u32, bytes)?;
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(frame)])))
+    }
+}

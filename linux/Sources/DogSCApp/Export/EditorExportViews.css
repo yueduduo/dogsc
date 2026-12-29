@@ -1,0 +1,68 @@
+/* EditorExportViews.swift uses 760 × 562 logical points, with the preview
+   and footer stationary while the right column changes phase. */
+#dogsc-export {
+  background: @dog_sheet; color: @dog_ink; border-radius: 16px;
+  font-family: "Alibaba PuHuiTi 3.0", "Noto Sans CJK SC", sans-serif; font-size: 13px;
+  padding: 0; border: none;
+}
+#dogsc-export separator { min-height: 1px; background: @dog_rule; }
+#dogsc-export label { padding: 0; margin: 0; }
+#dogsc-export label.title { font-size: 17px; font-weight: 600; }
+#dogsc-export label.percent { font-size: 25px; font-weight: 600; }
+#dogsc-export label.caption { font-size: 12.5px; color: @dog_muted; }
+#dogsc-export label.detail { font-size: 11.5px; color: @dog_muted; }
+#dogsc-export label.estimate { font-weight: 600; font-size: 12.5px; }
+#dogsc-export label.fact, #dogsc-export label.kind { font-weight: 500; font-size: 13.5px; }
+#dogsc-export label.suffix { font-size: 14px; color: @dog_mark; }
+#dogsc-export label.selection { color: @dog_blue; background: @dog_wash; border-radius: 8px; padding: 0 10px; }
+#dogsc-export label.notice { color: #ae3b32; background: rgba(203,70,51,0.06); padding: 12px; border-radius: 10px; }
+#dogsc-export button, #dogsc-export radiobutton {
+  border: 0; border-radius: 8px; padding: 0 12px; margin: 0; min-height: 30px; min-width: 0;
+  color: @dog_ink; font-size: 13px; font-weight: 500; box-shadow: none;
+  outline-offset: -2px; background: @dog_well; text-shadow: none; -gtk-icon-shadow: none;
+  transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+#dogsc-export button:hover { background: alpha(@dog_ink,0.1); }
+#dogsc-export button:disabled { opacity: 0.5; }
+#dogsc-export button.round { padding: 0; min-height: 28px; min-width: 28px; border-radius: 50%; color: @dog_muted; }
+#dogsc-export button.play { padding: 0; min-height: 28px; min-width: 28px; border-radius: 50%; color: white; background: #23282e; }
+#dogsc-export button.ghost, #dogsc-export button.coffee { background: transparent; color: @dog_muted; }
+#dogsc-export button.ghost:hover, #dogsc-export button.coffee:hover { background: @dog_well; color: @dog_ink; }
+#dogsc-export button.coffee { padding: 0 3px; font-weight: 400; font-size: 12.5px; min-height: 24px; }
+#dogsc-export button.primary { background: @dog_blue; color: white; }
+#dogsc-export button.primary:hover { background: #0953ad; }
+#dogsc-export .footer button { min-height: 36px; font-size: 14px; padding: 0 16px; }
+#dogsc-export .segments { padding: 3px; border-radius: 8px; background: @dog_well; }
+#dogsc-export .segments button, #dogsc-export .segments radiobutton {
+  padding: 0; min-height: 26px; font-size: 13.5px; background: transparent; color: @dog_muted; border-radius: 6px;
+}
+#dogsc-export .segments button:hover, #dogsc-export .segments radiobutton:hover { color: @dog_ink; }
+#dogsc-export .segments button:checked, #dogsc-export .segments radiobutton:checked {
+  background: white; color: @dog_ink; box-shadow: 0 1px 3px alpha(@dog_ink,0.08);
+}
+#dogsc-export button.format, #dogsc-export radiobutton.format {
+  border: 1px solid @dog_rule; border-radius: 12px; min-height: 54px; padding: 0 10px; background: transparent;
+}
+#dogsc-export button.format:checked, #dogsc-export radiobutton.format:checked {
+  background: @dog_wash; border-color: @dog_blue; color: @dog_blue;
+}
+#dogsc-export .filename { border-radius: 8px; min-height: 34px; padding: 0 4px 0 10px; background: @dog_well; }
+#dogsc-export .filename entry {
+  background: transparent; border: 0; padding: 0; min-width: 0; min-height: 24px;
+  box-shadow: none; color: @dog_ink; font-size: 14px;
+}
+#dogsc-export .filename button { min-width: 24px; min-height: 24px; margin: 4px 0; }
+#dogsc-export button.folder { border: 1px solid @dog_rule; color: @dog_muted; padding: 0 9px; background: transparent; }
+#dogsc-export button.folder:hover { background: @dog_well; }
+#dogsc-export scale { padding: 0 6px; }
+#dogsc-export scale trough, #dogsc-export scale highlight { min-height: 3px; border: 0; }
+#dogsc-export scale slider { min-width: 8px; min-height: 8px; margin: -3px; }
+#dogsc-export.dark { background: #22252a; color: #f3f4f6; }
+#dogsc-export.dark label.caption, #dogsc-export.dark label.detail, #dogsc-export.dark label.suffix { color: #bec4ce; }
+#dogsc-export.dark button, #dogsc-export.dark radiobutton, #dogsc-export.dark .filename,
+#dogsc-export.dark .segments { color: #e9ebef; background: rgba(255,255,255,0.09); }
+#dogsc-export.dark .filename entry { color: white; }
+#dogsc-export.dark .segments button:checked, #dogsc-export.dark .segments radiobutton:checked { background: #494e55; color: white; }
+#dogsc-export.dark button.primary { background: @dog_blue; color: white; }
+#dogsc-export.dark button.format:checked, #dogsc-export.dark radiobutton.format:checked { background: #19324e; color: #91bbff; }
+#dogsc-export.dark label.notice { color: #ffa99d; }

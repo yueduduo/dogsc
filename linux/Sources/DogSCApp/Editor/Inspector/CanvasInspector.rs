@@ -35,8 +35,8 @@ impl CameraDrag {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Preset {
-    name: String,
+pub(crate) struct Preset {
+    pub(crate) name: String,
     scene: Scene,
     padding: u32,
     background: String,
@@ -56,7 +56,7 @@ fn io_error(e: std::io::Error) -> String {
 }
 
 impl Preset {
-    fn save(base: &Path, name: String, p: &Project) -> Result<PathBuf> {
+    pub(crate) fn save(base: &Path, name: String, p: &Project) -> Result<PathBuf> {
         p.validate()?;
         fs::create_dir_all(base).map_err(io_error)?;
         let draft = tempfile::tempdir_in(base).map_err(io_error)?;
@@ -94,14 +94,14 @@ impl Preset {
         Ok(dest)
     }
 
-    fn read(dir: &Path) -> Result<Self> {
+    pub(crate) fn read(dir: &Path) -> Result<Self> {
         let bytes = fs::read(dir.join("scene.json")).map_err(io_error)?;
         let preset: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         preset.scene.validate(dir)?;
         Ok(preset)
     }
 
-    fn apply(&self, dir: &Path, p: &mut Project) -> Result<()> {
+    pub(crate) fn apply(&self, dir: &Path, p: &mut Project) -> Result<()> {
         self.scene.validate(dir)?;
         p.scene = self.scene.clone();
         if let Some(image) = &self.scene.background_image {
@@ -121,7 +121,7 @@ impl Preset {
     }
 }
 
-fn presets_root() -> PathBuf {
+pub(crate) fn presets_root() -> PathBuf {
     glib::user_config_dir().join("dogsc/scenes")
 }
 

@@ -267,7 +267,9 @@ fn check_audio() -> Fallible<()> {
             "-L",
             "module-null-sink sink_name=test",
             "-L",
-            "module-null-source source_name=demo",
+            "module-sine sink=test frequency=664",
+            "-L",
+            "module-remap-source source_name=demo master=test.monitor",
         ])
         .spawn()?;
     let result = record_virtual_audio();
@@ -298,7 +300,18 @@ fn record_virtual_audio() -> Fallible<()> {
     let mut rec = Recorder::start(settings, dir.path())?;
     // Each dormant PulseAudio null device can take 2 seconds to initialize.
     thread::sleep(Duration::from_millis(5400));
+    let live = rec.health();
+    assert!(
+        live.written_frames > 0 && live.warning.is_none(),
+        "{live:?}"
+    );
+    assert!(
+        live.microphone_level > 0.1 && !live.microphone_interrupted,
+        "{live:?}"
+    );
     rec.stop()?;
+    let log = fs::read_to_string(dir.path().join("recovery/ffmpeg.log"))?;
+    assert!(!log.contains("RMS_level") && !log.contains("progress="));
     let media = streams(&dir.path().join("media/screen-0001.mov"));
     let mic = streams(&dir.path().join("media/microphone.m4a"));
     assert_eq!(media[0]["width"], 320);
@@ -321,7 +334,12 @@ fn check_session(conn: &RustConnection, root: u32) -> Fallible<()> {
     for take in 1..=2 {
         assert!(session.running() && !session.paused());
         thread::sleep(Duration::from_millis(350));
-        session.mark();
+        if take == 2 {
+            assert!(session.mark_named("  第二段开头  "));
+            assert!(!session.mark_named("重复按下"));
+        } else {
+            session.mark();
+        }
         for evt in [xproto::BUTTON_PRESS_EVENT, xproto::BUTTON_RELEASE_EVENT] {
             conn.xtest_fake_input(evt, 1, 0, root, 0, 0, 0)?.check()?;
         }
@@ -344,7 +362,23 @@ fn check_session(conn: &RustConnection, root: u32) -> Fallible<()> {
     let project = session.stop()?;
     assert_eq!(project.segments.len(), 2);
     assert_eq!(project.segments[1].source, 1);
-    assert_eq!(project.markers[1].name, "标记 2");
+    assert_eq!(project.markers[0].name, "标记 1");
+    assert_eq!(project.markers[1].name, "第二段开头");
+    // Simulate an unfinished package without invoking any desktop devices.
+    let backup = package();
+    fs::copy(
+        &project.sources[1].video,
+        backup.path().join("media/screen-0001.mov"),
+    )?;
+    crate::recovery::save(
+        backup.path(),
+        "整块屏幕",
+        &[0.1, 0.2],
+        &["".into(), "带名称标记".into()],
+    )?;
+    let recovered = crate::recovery::recover(backup.path())?;
+    assert_eq!(recovered.markers[0].name, "标记 1");
+    assert_eq!(recovered.markers[1].name, "带名称标记");
     let cut = project.sources[0].duration;
     assert!(project.markers[0].time < cut && project.markers[1].time > cut);
     assert!(project.zooms[0].end <= cut && project.zooms[1].start >= cut);

@@ -2,14 +2,29 @@
 //! compare the main regions with docs/images/editor.png at 1x logical scale.
 use super::*;
 #[path = "../../Sources/DogSCApp/DesignSystem/AppTypography.rs"]
-mod typography;
+pub(crate) mod typography;
 
 #[test]
 fn editor_at_mac_reference_size() {
+    appearance(1);
+}
+
+#[test]
+fn editor_at_mac_reference_scale() {
+    appearance(2);
+}
+
+#[test]
+fn motion_at_mac_reference_scale() {
+    appearance(2);
+}
+
+fn appearance(scale: i32) {
+    let motion = thread::current().name().unwrap().contains("motion_at_");
     if env::var_os("DOGSC_STYLE_XVFB").is_none() {
         let dir = tempfile::tempdir().unwrap();
         let status = Command::new("xvfb-run")
-            .args(["-a", "-s", "-screen 0 1440x900x24 -nolisten tcp"])
+            .args(["-a", "-s", "-screen 0 2880x1800x24 -nolisten tcp"])
             .arg(format!("/proc/{}/exe", std::process::id()))
             .arg("--exact")
             .arg(thread::current().name().unwrap())
@@ -17,7 +32,7 @@ fn editor_at_mac_reference_size() {
             .env("DOGSC_STYLE_XVFB", "1")
             .env("XDG_CONFIG_HOME", dir.path())
             .env("GDK_BACKEND", "x11")
-            .env("GDK_SCALE", "1")
+            .env("GDK_SCALE", scale.to_string())
             .env("GDK_DPI_SCALE", "1")
             .env("GTK_THEME", "Adwaita")
             .status()
@@ -86,12 +101,36 @@ fn editor_at_mac_reference_size() {
     for t in [1.8, 5.12, 7.2] {
         p.split(t).unwrap();
     }
+    if motion {
+        p.cues.clear();
+        let card = crate::title::TitleCard {
+            text: "选择录制范围".into(),
+            ink: "#10203C".into(),
+            face: crate::title::Face::Bold,
+        };
+        let index = p.add_title(card.clone(), 0.36).unwrap();
+        let s = &mut p.stickers[index];
+        s.x = 0.20;
+        s.y = 0.35;
+        s.html = Some(crate::project::MotionTitle {
+            style: Default::default(),
+            name: "录屏步骤.html".into(),
+            original: card,
+            duration: 3.,
+            width: s.width,
+        });
+    }
     let (window, state) = build(p);
     window.show_all();
     {
         let mut e = state.borrow_mut();
-        e.seek(2.82, false);
-        e.tab(Tab::Subtitle, Some(1));
+        if motion {
+            e.seek(1.08, false);
+            e.tab(Tab::Sticker, Some(0));
+        } else {
+            e.seek(2.82, false);
+            e.tab(Tab::Subtitle, Some(1));
+        }
     }
     wait_until(&state, |e| {
         e.preview.frame(Role::Main).is_some() && e.thumbnails.count() >= 4
@@ -105,18 +144,71 @@ fn editor_at_mac_reference_size() {
     let e = state.borrow();
     let (vw, vh) = (e.viewer.allocated_width(), e.viewer.allocated_height());
     println!("DogSC GTK window {w} × {h} · viewer {vw} × {vh}");
-    if let Some(path) = env::var_os("DOGSC_STYLE_SNAPSHOT") {
-        window
-            .window()
-            .unwrap()
-            .pixbuf(0, 0, w, h)
-            .unwrap()
-            .savev(path, "png", &[])
-            .unwrap();
+    let snapshot = capture_window(&window, w * scale, h * scale);
+    println!("backing image = {}x{}", snapshot.width(), snapshot.height());
+    if let Some(path) = env::var_os(if motion {
+        "DOGSC_STYLE_MOTION"
+    } else if scale == 2 {
+        "DOGSC_STYLE_RETINA"
+    } else {
+        "DOGSC_STYLE_SNAPSHOT"
+    }) {
+        snapshot.savev(path, "png", &[]).unwrap();
     }
     assert!(
         (1160..=1182).contains(&w) && (750..=775).contains(&h),
         "{w} × {h}"
     );
+    if !motion && scale == 2 {
+        layout::compare(&snapshot, 2);
+    }
     assert!(vw >= 595 && vh >= 316, "{vw} × {vh}");
+}
+
+#[path = "EditorIconLayoutTests.rs"]
+mod layout;
+
+// Read the actual X11 window at device resolution. GTK 3.24's shared Cairo
+// backing surface can still have MIME data on asynchronous thumbnail redraw.
+fn capture_window(window: &gtk::Window, width: i32, height: i32) -> Pixbuf {
+    use glib::translate::ToGlibPtr;
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+    #[link(name = "gdk-3")]
+    extern "C" {
+        fn gdk_x11_window_get_xid(window: *mut gdk::ffi::GdkWindow) -> std::ffi::c_ulong;
+    }
+    let drawable = window.window().unwrap();
+    drawable.display().sync();
+    // SAFETY: the isolated test runs with GDK_BACKEND=x11 and owns the
+    // realized window for the duration of this synchronous FFI call.
+    let xid = unsafe { gdk_x11_window_get_xid(drawable.to_glib_none().0) } as u32;
+    let (conn, _) = x11rb::connect(None).unwrap();
+    let reply = conn
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            xid,
+            0,
+            0,
+            width as u16,
+            height as u16,
+            u32::MAX,
+        )
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(reply.data.len(), (width * height * 4) as usize);
+    let mut data = reply.data;
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    Pixbuf::from_mut_slice(
+        data,
+        gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        width,
+        height,
+        width * 4,
+    )
 }

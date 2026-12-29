@@ -60,17 +60,27 @@ fn entry(value: &str) -> gtk::Entry {
     input
 }
 
+fn cue_icon(name: &str, size: i32) -> gtk::Image {
+    let icon = crate::icons::icon(name, size);
+    icon.style_context().add_class(name);
+    icon
+}
+
 fn disclosure(panel: &gtk::Box, initial: bool, side: bool) -> gtk::Box {
     let header = gtk::ToggleButton::new();
     header.style_context().add_class("cue-disclosure");
-    let row = gtk::Box::new(Horizontal, 6);
+    let row = gtk::Box::new(Horizontal, 5);
     if side {
-        row.add(&crate::icons::icon("subtitle", 12));
+        row.add(&cue_icon("subtitle", 12));
     }
     row.pack_start(&label("全部字幕的样式"), true, true, 0);
     let icon = gtk::Stack::new();
-    icon.add_named(&crate::icons::icon("chevron-down", 9), "shown");
-    icon.add_named(&crate::icons::icon("chevron-right", 9), "hidden");
+    icon.style_context().add_class("cue-chevron");
+    if !side {
+        icon.set_width_request(15);
+    }
+    icon.add_named(&cue_icon("chevron-down", 9), "shown");
+    icon.add_named(&cue_icon("chevron-right", 9), "hidden");
     icon.show_all();
     row.add(&icon);
     header.add(&row);
@@ -78,7 +88,7 @@ fn disclosure(panel: &gtk::Box, initial: bool, side: bool) -> gtk::Box {
     let body = gtk::Box::new(Vertical, 6);
     body.set_no_show_all(true);
     panel.add(&body);
-    let controls = gtk::Box::new(Vertical, 7);
+    let controls = gtk::Box::new(Vertical, 6);
     body.add(&controls);
     let children = controls.clone();
     let toggle = move |show| {
@@ -92,6 +102,78 @@ fn disclosure(panel: &gtk::Box, initial: bool, side: bool) -> gtk::Box {
     controls
 }
 
+// Keep the original GTK picker, including its keyboard navigation, language
+// updates and popup. Only its theme-dependent solid arrow is replaced.
+fn family_picker(family: &gtk::ComboBoxText) -> gtk::Overlay {
+    let overlay = gtk::Overlay::new();
+    overlay.style_context().add_class("cue-family");
+    overlay.add(family);
+    let arrow = cue_icon("chevron-down", 7);
+    arrow.set_halign(gtk::Align::End);
+    arrow.set_margin_end(6);
+    overlay.add_overlay(&arrow);
+    overlay.set_overlay_pass_through(&arrow, true);
+    overlay
+}
+
+// GTK reserves space for two theme icons in a switch. Paint SkySwitchTrack
+// inside that larger hit target and preserve GtkSwitch's accessible state,
+// dragging and keyboard behavior. Each Swift point occupies 3/4 of a logical
+// GTK pixel in the reference layout, independent of monitor scale.
+fn language_switch() -> gtk::Switch {
+    let toggle = gtk::Switch::new();
+    toggle.set_valign(gtk::Align::Center);
+    toggle.style_context().add_class("cue-language");
+    toggle.connect_draw(|w, cr| {
+        let flags = w.state_flags();
+        let ink = w.style_context().color(flags);
+        let width = 31. * 0.75;
+        let height = 18. * 0.75;
+        let x = w.allocated_width() as f64 - width;
+        let y = (w.allocated_height() as f64 - height) / 2.;
+        rounded(cr, (x, y, width, height), height / 2.);
+        cr.set_source_rgba(ink.red(), ink.green(), ink.blue(), ink.alpha());
+        let _ = cr.fill();
+        let pressed = flags.contains(gtk::StateFlags::ACTIVE);
+        let thumb = if pressed { 17. } else { 14. } * 0.75;
+        let tx = x + if w.is_active() {
+            width - thumb - 1.5
+        } else {
+            1.5
+        };
+        rounded(cr, (tx, y + 1.5, thumb, 10.5), 5.25);
+        if w.is_active()
+            && w.toplevel()
+                .is_some_and(|t| t.style_context().has_class("dark"))
+        {
+            rgb(cr, 0x09182F);
+        } else {
+            cr.set_source_rgb(1., 1., 1.);
+        }
+        let _ = cr.fill();
+        if w.has_visible_focus() {
+            gtk::render_focus(&w.style_context(), cr, x, y, width, height);
+        }
+        Propagation::Stop
+    });
+    toggle
+}
+
+fn property_row(title: &str) -> gtk::Box {
+    let row = gtk::Box::new(Horizontal, 7);
+    row.style_context().add_class("cue-property");
+    row.set_height_request(22);
+    let name = field_label(title);
+    name.set_width_request(48);
+    // EditorPropertyRowMetrics allocates 64 pt to Chinese and 88 pt to
+    // English. Reflow existing controls when the display language changes.
+    name.connect_label_notify(|label| {
+        label.set_width_request(if label.text().is_ascii() { 66 } else { 48 });
+    });
+    row.add(&name);
+    row
+}
+
 fn percentage(
     h: &Handle,
     panel: &gtk::Box,
@@ -99,17 +181,16 @@ fn percentage(
     (min, max, reset): (f64, f64, f64),
     set: fn(&mut SubtitleStyle, f64),
 ) -> gtk::Scale {
-    let row = gtk::Box::new(Horizontal, 6);
-    let name = field_label(title);
-    name.set_width_request(49);
-    row.add(&name);
+    let row = property_row(title);
     let scale = gtk::Scale::with_range(Horizontal, min, max, 0.1);
+    scale.set_margin_end(6);
     scale.set_draw_value(false);
     scale.set_has_origin(true);
     scale.set_digits(2);
     row.pack_start(&scale, true, true, 0);
     let value = entry("");
-    value.set_width_chars(4);
+    value.set_valign(gtk::Align::Center);
+    value.set_width_chars(3);
     value.set_max_width_chars(4);
     gtk::prelude::EntryExt::set_alignment(&value, 1.);
     value.style_context().add_class("cue-number");
@@ -185,7 +266,7 @@ impl Controls {
                 });
             }
         });
-        row.pack_start(&family, true, true, 0);
+        row.pack_start(&family_picker(&family), true, true, 0);
         let bold = gtk::ToggleButton::with_label("B");
         bold.style_context().add_class("cue-bold");
         bold.set_tooltip_text(Some("粗体"));
@@ -197,16 +278,30 @@ impl Controls {
         });
         row.add(&bold);
         panel.add(&row);
-        let row = gtk::Box::new(Horizontal, 6);
-        let name = field_label("文字颜色");
-        name.set_width_request(49);
-        row.add(&name);
-        let well = gtk::Box::new(Horizontal, 0);
+        let row = property_row("文字颜色");
+        let well = gtk::Box::new(Horizontal, 2);
         well.style_context().add_class("cue-color");
         let color = gtk::ColorButton::new();
         if let Some(swatch) = color.child() {
             swatch.set_size_request(12, 12);
             swatch.set_valign(gtk::Align::Center);
+            let picker = color.downgrade();
+            swatch.connect_draw(move |w, cr| {
+                let Some(button) = picker.upgrade() else {
+                    return Propagation::Proceed;
+                };
+                let x = (w.allocated_width() as f64 - 12.) / 2.;
+                let y = (w.allocated_height() as f64 - 12.) / 2.;
+                let c = button.rgba();
+                rounded(cr, (x, y, 12., 12.), 3.75);
+                cr.set_source_rgb(c.red(), c.green(), c.blue());
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(0., 0., 0., 0.14);
+                cr.set_line_width(1.5);
+                cr.clip_preserve();
+                let _ = cr.stroke();
+                Propagation::Stop
+            });
         }
         color.set_title("字幕文字颜色");
         let weak = h.clone();
@@ -252,7 +347,7 @@ impl Controls {
         let margin = percentage(h, panel, "离底部", (2., 60., 5.), |s, v| {
             s.bottom_margin = v
         });
-        let row = gtk::Box::new(Horizontal, 0);
+        let row = gtk::Box::new(Horizontal, 1);
         row.style_context().add_class("cue-motion");
         row.set_homogeneous(true);
         let mut modes = Vec::new();
@@ -269,8 +364,7 @@ impl Controls {
             modes.push(button);
         }
         panel.add(&row);
-        let secondary = gtk::Switch::new();
-        secondary.set_valign(gtk::Align::Center);
+        let secondary = language_switch();
         let weak = h.clone();
         secondary.connect_active_notify(move |b| {
             apply(&weak, |e| {
@@ -278,8 +372,11 @@ impl Controls {
             })
         });
         let row = gtk::Box::new(Horizontal, 6);
+        row.style_context().add_class("cue-property");
         row.set_height_request(22);
-        row.pack_start(&field_label("显示第二语言"), true, true, 0);
+        let caption = field_label("显示第二语言");
+        caption.set_mnemonic_widget(Some(&secondary));
+        row.pack_start(&caption, true, true, 0);
         row.add(&secondary);
         panel.add(&row);
         panel.show_all();
@@ -575,13 +672,15 @@ impl Editor {
         let (a, b) = parts(&cue.text);
         let primary = entry(a);
         let secondary = entry(b);
-        let translation = gtk::Box::new(Vertical, 2);
+        let translation = gtk::Box::new(Vertical, 1);
+        translation.style_context().add_class("cue-text");
         translation.add(&field_label("第二语言"));
         translation.add(&secondary);
         translation.show_all();
         translation.set_no_show_all(true);
         translation.set_visible(self.project.subtitle.show_secondary);
         let words = gtk::Box::new(Vertical, 2);
+        words.style_context().add_class("cue-text");
         words.add(&field_label("文字"));
         words.add(&primary);
         side.add(&words);
@@ -625,7 +724,10 @@ impl Editor {
 
     fn subtitle_menu(&self) -> gtk::MenuButton {
         let menu = gtk::MenuButton::new();
-        menu.set_label("⋯");
+        if let Some(child) = menu.child() {
+            menu.remove(&child);
+        }
+        menu.add(&cue_icon("ellipsis", 12));
         menu.style_context().add_class("cue-more");
         menu.set_tooltip_text(Some("更多字幕操作"));
         let actions = gtk::Menu::new();
@@ -668,12 +770,13 @@ impl Editor {
         side.style_context().add_class("subtitle-inspector");
         self.inspector.add(&side);
         let row = gtk::Box::new(Horizontal, 5);
-        row.pack_start(
-            &button(&self.handle, "＋  在播放头添加", Self::add_subtitle),
-            true,
-            true,
-            0,
-        );
+        let add = button(&self.handle, "在播放头添加", Self::add_subtitle);
+        add.style_context().add_class("cue-add");
+        let plus = cue_icon("plus", 9);
+        plus.set_margin_end(2);
+        add.set_image(Some(&plus));
+        add.set_always_show_image(true);
+        row.pack_start(&add, true, true, 0);
         row.add(&self.subtitle_menu());
         library.add(&row);
         let left = Controls::new(self, &disclosure(&library, false, false));
@@ -693,9 +796,14 @@ impl Editor {
             name.set_width_request(50);
             let row = gtk::Box::new(Horizontal, 7);
             row.style_context().add_class("cue-row");
+            // Swift's 2 pt row gap becomes 1.5 logical pixels.
+            row.set_margin_top((index % 2 == 0) as i32);
             if self.selected == Some(index) {
                 let go = button(&self.handle, "", move |e| select_cue(e, index, false));
                 go.set_label(&clock(cue.start));
+                if let Some(time) = go.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                    time.set_xalign(0.);
+                }
                 go.style_context().add_class("cue-jump");
                 go.set_width_request(50);
                 row.add(&go);
@@ -727,7 +835,7 @@ impl Editor {
                     e.delete();
                 }
             });
-            let icon = crate::icons::icon("trash", 11);
+            let icon = cue_icon("trash", 11);
             delete.set_image(Some(&icon));
             delete.set_always_show_image(true);
             delete.set_halign(gtk::Align::End);

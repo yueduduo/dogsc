@@ -1,39 +1,49 @@
 //! GTK3 timeline editor. All edit points are output seconds unless labelled otherwise.
+#[path = "Inspector/EditorAnimationInspector.rs"]
+mod animation_inspector;
 #[path = "../Agent/AgentPanel.rs"]
 mod assistant;
 #[path = "Inspector/AudioInspector.rs"]
-mod audio;
+pub(crate) mod audio;
 #[path = "Inspector/CursorInspector.rs"]
 mod cursor_inspector;
 #[path = "../MediaEngine/HTMLMotion.rs"]
-mod html_motion;
+pub(crate) mod html_motion;
 #[path = "Library/MediaLibrary.rs"]
 mod library;
+#[path = "Library/EditorMediaReferences.rs"]
+mod media;
+#[path = "Library/EditorMediaCard.rs"]
+mod media_card;
 #[path = "Inspector/MotionInspectorViews.rs"]
 mod motion_inspector;
 #[path = "Playback/PreviewPlayer.rs"]
-mod playback;
+pub mod playback;
 #[path = "Inspector/CanvasInspector.rs"]
-mod scene;
+pub(crate) mod scene;
+#[path = "Library/EditorLibraryPanel.rs"]
+mod shelf;
 #[path = "Shell/EditorShortcuts.rs"]
 pub(crate) mod shortcuts;
 use playback::{Preview, Role};
 #[path = "Timeline/TimelineClipboard.rs"]
-mod clipboard;
+pub(crate) mod clipboard;
+#[path = "../Export/EditorExportViews.rs"]
+pub(crate) mod export_views;
 #[path = "Timeline/TimelineTrackLocks.rs"]
 mod locks;
 #[path = "Inspector/SubtitleInspector.rs"]
 mod subtitles;
 #[path = "Timeline/TimelineThumbnails.rs"]
-mod thumbnails;
+pub(crate) mod thumbnails;
 #[path = "Timeline/TimelineView.rs"]
-mod timeline;
+pub(crate) mod timeline;
 #[path = "Inspector/TitleInspector.rs"]
 mod title_inspector;
 #[path = "Shell/EditorToolbar.rs"]
 mod toolbar;
 #[path = "Inspector/VideoInspector.rs"]
-mod video;
+pub(crate) mod video;
 use crate::export::{export, ExportOptions};
 #[cfg(test)]
 use crate::project::Source;
@@ -67,7 +77,7 @@ use std::{
 type Handle = Weak<RefCell<Editor>>;
 type Rect = (f64, f64, f64, f64);
 
-fn clock(t: f64) -> String {
+pub(crate) fn clock(t: f64) -> String {
     let cs = (t * 100.).round() as u64;
     format!("{:02}:{:02}.{:02}", cs / 6000, cs / 100 % 60, cs % 100)
 }
@@ -100,33 +110,16 @@ fn rounded(cr: &Context, (x, y, w, h): Rect, radius: f64) {
     cr.close_path();
 }
 
-fn fill(cr: &Context, rect: Rect, color: u32, radius: f64) {
+pub(crate) fn fill(cr: &Context, rect: Rect, color: u32, radius: f64) {
     rounded(cr, rect, radius);
     rgb(cr, color);
     let _ = cr.fill();
 }
 
-fn text(cr: &Context, value: &str, x: f64, y: f64, width: f64, color: u32) {
-    if width < 6. {
-        return;
-    }
-    let layout = pangocairo::functions::create_layout(cr);
-    let mut font = pango::FontDescription::from_string("Alibaba PuHuiTi 3.0, Noto Sans CJK SC");
-    font.set_absolute_size(9.5 * pango::SCALE as f64);
-    font.set_weight(pango::Weight::Medium);
-    layout.set_font_description(Some(&font));
-    layout.set_text(value);
-    layout.set_width((width * pango::SCALE as f64) as i32);
-    layout.set_ellipsize(pango::EllipsizeMode::End);
-    rgb(cr, color);
-    cr.move_to(x, y);
-    pangocairo::functions::show_layout(cr, &layout);
-}
-
 fn blit(cr: &Context, image: &ImageSurface, rect: Rect) {
     blit_quality(cr, image, rect, false);
 }
-fn blit_quality(cr: &Context, image: &ImageSurface, (x, y, w, h): Rect, fast: bool) {
+pub(crate) fn blit_quality(cr: &Context, image: &ImageSurface, (x, y, w, h): Rect, fast: bool) {
     let _ = cr.save();
     cr.translate(x, y);
     cr.scale(w / image.width() as f64, h / image.height() as f64);
@@ -138,7 +131,7 @@ fn blit_quality(cr: &Context, image: &ImageSurface, (x, y, w, h): Rect, fast: bo
     let _ = cr.restore();
 }
 
-fn paint_sticker(cr: &Context, pixbuf: &Pixbuf, s: &Sticker, (x, y, w, h): Rect) {
+pub(crate) fn paint_sticker(cr: &Context, pixbuf: &Pixbuf, s: &Sticker, (x, y, w, h): Rect) {
     let _ = cr.save();
     cr.translate(x + s.x * w, y + s.y * h);
     cr.scale(
@@ -151,7 +144,7 @@ fn paint_sticker(cr: &Context, pixbuf: &Pixbuf, s: &Sticker, (x, y, w, h): Rect)
 }
 
 // Masks follow the source, before camera moves, padding, PiP and captions.
-fn composite_masks(image: &ImageSurface, masks: &[Mask], time: f64) {
+pub(crate) fn composite_masks(image: &ImageSurface, masks: &[Mask], time: f64) {
     let (w, h) = (image.width() as f64, image.height() as f64);
     for spotlight in [true, false] {
         for m in masks
@@ -196,7 +189,7 @@ fn composite_masks(image: &ImageSurface, masks: &[Mask], time: f64) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab {
+pub(crate) enum Tab {
     Clip,
     Subtitle,
     Zoom,
@@ -215,6 +208,7 @@ struct Editor {
     saved: Rc<Project>,
     back: VecDeque<(Rc<Project>, f64)>,
     forward: Vec<(Rc<Project>, f64)>,
+    shelf: shelf::Shelf,
     clipboard: Option<clipboard::Selection>,
     subtitle_panel: RefCell<Option<subtitles::Panel>>,
     mixer: audio::Mixer,
@@ -403,6 +397,7 @@ impl Editor {
             rgb(cr, 0x155fc3);
             let _ = cr.stroke();
         }
+        self.draw_motion_selection(cr);
     }
 }
 
@@ -684,6 +679,12 @@ impl Editor {
                 self.subtitle_headers();
                 self.subtitle_fields();
             }
+            Tab::Sticker if self.selected_motion().is_some() => {
+                self.library_panel();
+                if let Some(index) = self.selected_motion() {
+                    self.animation_fields(index)
+                }
+            }
             Tab::Zoom | Tab::Mask | Tab::Sticker => self.interval_fields(None),
             Tab::Sound | Tab::Style => self.style_fields(),
         }
@@ -692,10 +693,25 @@ impl Editor {
         self.timeline.queue_draw();
     }
 
+    fn selected_motion(&self) -> Option<usize> {
+        self.selected.filter(|&i| {
+            self.active == Tab::Sticker
+                && self
+                    .project
+                    .stickers
+                    .get(i)
+                    .is_some_and(Sticker::is_html_motion)
+        })
+    }
     fn update_rail(&self) {
+        let active = if self.selected_motion().is_some() {
+            Tab::Clip
+        } else {
+            self.active
+        };
         for (tab, button) in self.rail.borrow().iter() {
             let style = button.style_context();
-            if self.active == *tab {
+            if active == *tab {
                 style.add_class("selected")
             } else {
                 style.remove_class("selected")
@@ -704,6 +720,15 @@ impl Editor {
     }
 
     fn list_item(&self, name: &str, selected: bool, action: impl Fn(&mut Editor) + 'static) {
+        self.list_item_in(&self.panel, name, selected, action)
+    }
+    fn list_item_in(
+        &self,
+        panel: &gtk::Box,
+        name: &str,
+        selected: bool,
+        action: impl Fn(&mut Editor) + 'static,
+    ) {
         let btn = button(&self.handle, "", action);
         if let Some(child) = btn.child() {
             btn.remove(&child)
@@ -714,7 +739,7 @@ impl Editor {
         btn.set_tooltip_text(Some(name));
         btn.style_context()
             .add_class(if selected { "selected" } else { "item" });
-        self.panel.add(&btn);
+        panel.add(&btn);
     }
 
     fn style_fields(&self) {
@@ -925,6 +950,7 @@ impl Editor {
                 let [x, y, width, height] = fields.each_ref().map(|s| s.value() / 100.);
                 e.edit((start + end) / 2., |p| {
                     p.stickers[index] = Sticker {
+                        html: p.stickers[index].html.clone(),
                         title: p.stickers[index].title.clone(),
                         motion: p.stickers[index].motion,
                         start,
@@ -1079,6 +1105,10 @@ impl Editor {
             (a - c).abs() / w * sw,
             (b - d).abs() / h * sh,
         ];
+        if let Some(index) = self.selected_motion() {
+            self.move_motion(index, rect);
+            return;
+        }
         if self.active == Tab::Style {
             self.edit(self.position, |p| {
                 p.scene.crop = rect;
@@ -1108,6 +1138,7 @@ enum Update {
     Finished(Result<Option<Box<Project>>>),
 }
 struct Job {
+    panel: Option<Rc<export_views::Panel>>,
     dialog: gtk::Dialog,
     bar: gtk::ProgressBar,
     updates: mpsc::Receiver<Update>,
@@ -1319,69 +1350,62 @@ impl Editor {
     }
 
     fn render_video(&mut self, single: bool) {
-        self.pause();
-        let Some(window) = self.window.upgrade() else {
-            return;
-        };
-        let Some(options) = options(&window, self.export_preferences.as_ref(), false) else {
-            return;
-        };
-        let ext = if options.codec == "aac" { "m4a" } else { "mp4" };
-        let name = if single {
-            format!("{}-片段{}.{ext}", self.project.title, self.index() + 1)
-        } else {
-            format!("{}.{ext}", self.project.title)
-        };
-        if let Some(mut path) = self.pick("另存为新文件", Some(&name)) {
-            if path.extension().is_none() {
-                path.set_extension(ext);
-            }
-            let project = if single {
-                self.current_segment()
-            } else {
-                self.project.as_ref().clone()
-            };
-            self.start_job(path, Work::Render(options), project);
-        }
+        export_views::Panel::present(self, single);
     }
 
-    fn start_job(&mut self, path: PathBuf, work: Work, mut project: Project) {
+    fn start_job(&mut self, path: PathBuf, work: Work, project: Project) {
+        self.start_delivery(path, work, project, None);
+    }
+
+    fn start_delivery(
+        &mut self,
+        path: PathBuf,
+        work: Work,
+        mut project: Project,
+        panel: Option<Rc<export_views::Panel>>,
+    ) {
         if self.job.is_some() {
             return;
         }
-        let title = match work {
-            Work::Render(_) => "正在导出",
-            Work::Append => "正在添加视频",
-            Work::Video(_) => "正在导入画中画",
-            Work::Freeze(_, _) => "正在生成定格画面",
-            Work::Recognize(_) => "正在本地识别语音",
-        };
-        let dialog = gtk::Dialog::with_buttons(
-            Some(title),
-            self.window.upgrade().as_ref(),
-            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
-            &[],
-        );
         let bar = gtk::ProgressBar::new();
-        bar.set_show_text(true);
-        bar.set_margin(20);
-        bar.set_text(Some(title));
-        bar.set_size_request(320, -1);
-        dialog.content_area().add(&bar);
-        let cancel = Arc::new(AtomicBool::new(false));
-        if !matches!(work, Work::Append | Work::Video(_) | Work::Freeze(..)) {
-            dialog.add_button("取消", Response::Cancel);
-            let (flag, progress) = (cancel.clone(), bar.clone());
-            dialog.connect_response(move |d, _| {
-                flag.store(true, Ordering::Relaxed);
-                d.set_response_sensitive(Response::Cancel, false);
-                progress.set_text(Some("正在取消…"));
-            });
-        }
-        dialog.set_deletable(false);
-        dialog.show_all();
+        let (dialog, cancel) = if let Some(sheet) = &panel {
+            (sheet.dialog.clone(), sheet.cancellation())
+        } else {
+            let title = match work {
+                Work::Render(_) => "正在导出",
+                Work::Append => "正在添加视频",
+                Work::Video(_) => "正在导入画中画",
+                Work::Freeze(_, _) => "正在生成定格画面",
+                Work::Recognize(_) => "正在本地识别语音",
+            };
+            let dialog = gtk::Dialog::with_buttons(
+                Some(title),
+                self.window.upgrade().as_ref(),
+                gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+                &[],
+            );
+            bar.set_show_text(true);
+            bar.set_margin(20);
+            bar.set_text(Some(title));
+            bar.set_size_request(320, -1);
+            dialog.content_area().add(&bar);
+            let cancel = Arc::new(AtomicBool::new(false));
+            if !matches!(work, Work::Append | Work::Video(_) | Work::Freeze(..)) {
+                dialog.add_button("取消", Response::Cancel);
+                let (flag, progress) = (cancel.clone(), bar.clone());
+                dialog.connect_response(move |d, _| {
+                    flag.store(true, Ordering::Relaxed);
+                    d.set_response_sensitive(Response::Cancel, false);
+                    progress.set_text(Some("正在取消…"));
+                });
+            }
+            dialog.set_deletable(false);
+            dialog.show_all();
+            (dialog, cancel)
+        };
         let (send, updates) = mpsc::channel();
         self.job = Some(Job {
+            panel,
             dialog,
             bar,
             updates,
@@ -1438,8 +1462,12 @@ impl Editor {
             match job.updates.try_recv() {
                 Ok(Update::Progress(value)) => {
                     if !job.cancelled.load(Ordering::Relaxed) {
-                        job.bar.set_fraction(value);
-                        job.bar.set_text(Some(&format!("{:.0}%", value * 100.)));
+                        if let Some(panel) = &job.panel {
+                            panel.progress(value);
+                        } else {
+                            job.bar.set_fraction(value);
+                            job.bar.set_text(Some(&format!("{:.0}%", value * 100.)));
+                        }
                     }
                 }
                 Ok(Update::Finished(result)) => break result,
@@ -1448,7 +1476,11 @@ impl Editor {
             }
         };
         let job = self.job.take().unwrap();
-        job.dialog.close();
+        if let Some(panel) = &job.panel {
+            panel.finish(result.as_ref().err().map(String::as_str));
+        } else {
+            job.dialog.close();
+        }
         match result {
             Ok(Some(project)) => {
                 let count = self.project.video_clips.len();
@@ -1503,17 +1535,33 @@ fn scroll(pane: &gtk::ScrolledWindow, content: &gtk::Box, width: i32) {
 const CSS: &str = concat!(
     include_str!("../DesignSystem/EditorTheme.css"),
     "\n",
-    include_str!("Inspector/SubtitleInspector.css")
+    include_str!("../Export/EditorExportViews.css"),
+    "\n",
+    include_str!("Inspector/SubtitleInspector.css"),
+    "\n",
+    include_str!("Library/EditorLibraryPanel.css"),
+    "\n",
+    include_str!("Inspector/EditorAnimationInspector.css"),
+    "\n",
+    include_str!("Timeline/TimelineMenu.css")
 );
 
 /// The editor and MCP share a directory lock. Reload after acquiring it to
 /// avoid overwriting a revision committed between the file picker and here.
 pub fn try_open(project: Project) -> Result<gtk::Window> {
+    try_open_at(project, 0.)
+}
+
+/// Resume the review card's time after the editor obtains its project lock.
+pub fn try_open_at(project: Project, position: f64) -> Result<gtk::Window> {
     let lock = fs::File::open(&project.root).map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|e| format!("无法独占工程，请先关闭其他剪辑台或 MCP 会话 · {e}"))?;
     let project = Project::load(&project.root)?;
     let (window, state) = build(project);
+    if position.is_finite() && position > 0. {
+        state.borrow_mut().seek(position, false);
+    }
     state.borrow().enable_mcp(&window);
     let lock = RefCell::new(Some(lock));
     window.connect_destroy(move |_| {
@@ -1546,6 +1594,7 @@ fn build(project: Project) -> (gtk::Window, Rc<RefCell<Editor>>) {
             saved: project.clone(),
             back: VecDeque::new(),
             forward: Vec::new(),
+            shelf: Default::default(),
             clipboard: None,
             subtitle_panel: RefCell::new(None),
             mixer: audio::Mixer::default(),
@@ -1614,7 +1663,10 @@ fn build(project: Project) -> (gtk::Window, Rc<RefCell<Editor>>) {
     stage.set_widget_name("stage");
     main.pack_start(&stage, true, true, 0);
     e.viewer.set_size_request(260, 180);
-    stage.pack_start(&e.viewer, true, true, 0);
+    let viewport = gtk::Overlay::new();
+    viewport.add(&e.viewer);
+    e.motion_toolbar(&viewport);
+    stage.pack_start(&viewport, true, true, 0);
     e.seekbar.set_draw_value(false);
     stage.add(&e.seekbar);
     e.build_transport(&stage);
@@ -1758,4 +1810,4 @@ fn build(project: Project) -> (gtk::Window, Rc<RefCell<Editor>>) {
 
 #[cfg(test)]
 #[path = "../../../Tests/DogSCAppTests/EditorWorkspaceTests.rs"]
-mod tests;
+pub(crate) mod tests;

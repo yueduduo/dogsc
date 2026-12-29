@@ -34,6 +34,7 @@ fn sticker_opacity_combines_with_png_alpha() {
     pixbuf.fill(0xff000080);
     let surface = ImageSurface::create(Format::Rgb24, 100, 100).unwrap();
     let sticker = Sticker {
+        html: None,
         title: None,
         motion: Default::default(),
         start: 0.,
@@ -416,4 +417,4 @@ fn gtk_edit_and_playback() {
 }
 
 #[path = "AppearanceTests.rs"]
-mod appearance;
+pub(crate) mod appearance;

@@ -12,16 +12,18 @@ struct Take {
     root: PathBuf,
     recorder: Recorder,
     markers: Vec<f64>,
+    marker_names: Vec<String>,
 }
 
 impl Take {
     fn start(config: &Capture, root: PathBuf, kind: &str) -> Result<Self> {
         let recorder = Recorder::start(config.clone(), &root)?;
-        recovery::save(&root, kind, &[])?;
+        recovery::save(&root, kind, &[], &[])?;
         Ok(Self {
             root,
             recorder,
             markers: vec![],
+            marker_names: vec![],
         })
     }
 }
@@ -91,6 +93,13 @@ impl Session {
         self.active.is_none()
     }
 
+    pub fn health(&self) -> crate::capture::RecordingHealth {
+        self.active
+            .as_ref()
+            .map(|take| take.recorder.health())
+            .unwrap_or_default()
+    }
+
     pub fn running(&mut self) -> bool {
         match self.active.as_mut() {
             Some(take) => take.recorder.running(),
@@ -99,12 +108,25 @@ impl Session {
     }
 
     pub fn mark(&mut self) {
-        if let Some(take) = &mut self.active {
-            take.markers.push(take.recorder.elapsed());
-            if let Err(e) = recovery::save(&take.root, &self.kind, &take.markers) {
-                eprintln!("标记暂存在内存中，无法写入恢复记录 · {e}");
-            }
+        self.mark_named("");
+    }
+
+    /// The prompter draft remains outside the recording package. Only the
+    /// text explicitly submitted as a marker is written to this take.
+    pub fn mark_named(&mut self, name: &str) -> bool {
+        let Some(take) = &mut self.active else {
+            return false;
+        };
+        let time = take.recorder.elapsed();
+        if take.markers.last().is_some_and(|last| time - last < 0.3) {
+            return false;
         }
+        take.markers.push(time);
+        take.marker_names.push(name.trim().to_owned());
+        if let Err(e) = recovery::save(&take.root, &self.kind, &take.markers, &take.marker_names) {
+            eprintln!("标记暂存在内存中，无法写入恢复记录 · {e}");
+        }
+        true
     }
 
     pub fn marks(&self) -> usize {
@@ -131,16 +153,17 @@ impl Session {
         };
         let stopped = take.recorder.stop();
         // A failed encoder may still have completed readable MOV fragments.
-        let mut part = match manifest::finish(&take.root, &self.kind, &take.markers) {
-            Ok(p) => p,
-            Err(error) => {
-                return Err(format!(
-                    "{} · {}",
-                    stopped.err().unwrap_or(error),
-                    take.root.display()
-                ))
-            }
-        };
+        let mut part =
+            match recovery::finish(&take.root, &self.kind, &take.markers, &take.marker_names) {
+                Ok(p) => p,
+                Err(error) => {
+                    return Err(format!(
+                        "{} · {}",
+                        stopped.err().unwrap_or(error),
+                        take.root.display()
+                    ))
+                }
+            };
         if let Some(project) = &mut self.saved {
             recovery::join(project, part)?;
         } else {

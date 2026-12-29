@@ -39,7 +39,12 @@ pub(super) fn floating(window: &gtk::Window) {
     // Xvfb and desktops without a compositor have no alpha channel.
     window.connect_size_allocate(|window, rect| {
         let (w, h) = (rect.width(), rect.height());
-        let r = 14_f64.min(h as f64 * 0.5);
+        let radius: f64 = match window.widget_name().as_str() {
+            "recording-complete" | "recording-saved" => 18.,
+            "recorder-shortcut" => 13.,
+            _ => 14.,
+        };
+        let r = radius.min(h as f64 * 0.5);
         let mut spans = vec![];
         for y in 0..h {
             let dy = (r - y.min(h - 1 - y) as f64 - 0.5).max(0.);
@@ -52,7 +57,7 @@ pub(super) fn floating(window: &gtk::Window) {
     });
 }
 
-fn tint(cr: &Context, color: u32, alpha: f64) {
+pub(super) fn tint(cr: &Context, color: u32, alpha: f64) {
     let c = |n| ((color >> n) & 255u32) as f64 / 255.;
     cr.set_source_rgba(c(16), c(8), c(0), alpha);
 }

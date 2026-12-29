@@ -91,6 +91,20 @@ impl Project {
         }
         for s in &self.stickers {
             s.motion.validate()?;
+            if let Some(html) = &s.html {
+                html.style.validate()?;
+                if s.title.is_none()
+                    || html.name.trim().is_empty()
+                    || html.name.contains(['/', '\0'])
+                    || html.name.len() > 255
+                    || !html.duration.is_finite()
+                    || html.duration <= 0.
+                    || !(0.02..=1.).contains(&html.width)
+                {
+                    return Err("动效模板信息无效".into());
+                }
+                html.original.clone().normalized()?;
+            }
             if let Some(title) = &s.title {
                 title.clone().normalized()?;
             }

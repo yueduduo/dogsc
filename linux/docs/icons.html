@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DogSC · 图标对照</title>
+<style>
+:root{font:15px/1.55 system-ui,sans-serif;background:#f1f3f7;color:#191e27;--blue:#145fc7}
+*{box-sizing:border-box}body{margin:0}main{max-width:1420px;margin:auto;padding:24px clamp(12px,3vw,40px) 60px}
+header,nav,section,footer{display:flex;align-items:center;gap:10px}header,nav,footer{justify-content:space-between;flex-wrap:wrap}h1{font-size:21px;margin:0}h1 span,a{color:var(--blue)}
+p{color:#525f71;max-width:900px;margin:12px 0}input,select{font:inherit;color:inherit;background:white;padding:6px 9px;border:1px solid #dce1e8;border-radius:7px;accent-color:var(--blue)}
+nav{margin:20px 0;position:sticky;top:0;z-index:2;padding:10px 0;background:#f1f3f7ef}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(292px,100%),1fr));gap:14px}
+article{background:white;border:1px solid #e1e6ee;border-radius:13px;padding:13px;box-shadow:0 1px 3px #222d3910}
+h2{font-size:15px;margin:0 0 9px;font-weight:600}section{gap:6px}figure{flex:1;margin:0;text-align:center}figcaption{font-size:12px;color:#536071;padding:5px 0}
+.preview{width:100%;aspect-ratio:1;position:relative;border-radius:7px;overflow:hidden;background:#f8fafc}
+.preview img{position:absolute;max-width:none;image-rendering:auto;pointer-events:none}
+.pixel .preview img{image-rendering:pixelated}footer{font-size:12px;color:#647184;border-top:1px solid #edf0f3;padding-top:8px;font-variant-numeric:tabular-nums}
+label{font-size:14px}button{border:0;color:var(--blue);font:inherit;cursor:pointer;background:none;padding:0}a{text-decoration:none}a:hover{text-decoration:underline}
+</style>
+<main>
+<header><h1><span>DogSC</span>　图标对照</h1><a href="compare.html">打开完整窗口对照 ↗</a></header>
+<p>左侧是上游 macOS 截图，右侧是 Ubuntu 上的 GPUI 实拍。两张图均为 2340 × 1530。每对图标使用同一取景范围，保留原始相对位置。尺寸按可见笔画在 2 倍截图中的像素边界计算，灰色禁用图标也参与比较。</p>
+<nav>
+<select id="sort" aria-label="排序"><option value="place">按界面位置</option><option value="size">尺寸差异优先</option><option value="shape">轮廓差异优先</option><option value="offset">位置偏差优先</option></select>
+<label><input id="pixel" type="checkbox"> 显示像素边缘</label>
+<label><input id="delta" type="checkbox"> 只看宽高不同的图标</label><strong id="count"></strong>
+</nav>
+<div id="grid"></div>
+<p>偏移使用截图物理像素，正值表示向右或向下。轮廓值是允许微小平移后比较灰度笔画所得的余弦相似度，不衡量功能或整个界面的完成比例。图像边缘的抗锯齿可能改变测得的宽高。</p>
+</main>
+<script src="icons.js"></script>
+<script>
+const names="应用标志 场景预设 主题 删除工程 设置 导出偏好 素材 标题 字幕 配乐 助手 全片设置 图层 左侧面板 右侧面板 返回 更多字幕操作 字幕样式 样式图标 展开样式 字体下拉 粗体 适应画面 裁切 添加 辅助线 循环播放 画中画 全屏 上一帧 下一帧 音量 选择 剪刀 抓手 撤销 重做 分割 制作副本 删除片段 书签 添加元素 录旁白 AI剪辑 缩略图 波形 磁吸 可见性 全览 缩小时间线 放大时间线 快捷键 轨道 折叠轨道 字幕轨 画面轨 运镜轨 轨道锁 显示轨道".split(' ');
+const $=id=>document.getElementById(id);
+const byName=Object.fromEntries(icons.map(([name],i)=>[name,names[i]]));
+const distance=([,,,,a,b,c,d])=>Math.abs(a-c)+Math.abs(b-d);
+function draw(){
+ const items=icons.filter(i=>!$('delta').checked||distance(i));
+ const metric={size:distance,offset:i=>Math.hypot(i[8],i[9]),shape:i=>1000-i[10]}[$('sort').value];
+ if(metric)items.sort((a,b)=>metric(b)-metric(a));
+ $('count').textContent=items.length+' / '+icons.length;
+ $('grid').replaceChildren(...items.map(([name,x,y,r,w,h,u,v,dx,dy,score])=>{
+ const card=document.createElement('article');
+ card.id=name;
+ const area=2*r;
+ const image=(file,alt,a,b)=>'<figure><div class="preview"><img loading="lazy" src="'+file+'" alt="'+alt+' '+byName[name]+'" style="width:'+234000/area+'%;height:'+153000/area+'%;left:'+100*(r-x)/area+'%;top:'+100*(r-y)/area+'%"></div><figcaption>'+alt+' · '+a+' × '+b+'</figcaption></figure>';
+ card.innerHTML='<h2>'+byName[name]+'</h2><section>'+image('../../docs/images/editor.png','Mac',w,h)+image('images/editor@2x.png','Ubuntu',u,v)+'</section><footer><span>中心偏移 ('+dx+', '+dy+')</span><span>轮廓 '+(score/1000).toFixed(3)+'</span></footer>';
+ return card;
+ }));
+}
+$('sort').onchange=draw;$('delta').onchange=draw;$('pixel').onchange=()=>document.body.classList.toggle('pixel',$('pixel').checked);
+draw();
+</script>
+</html>

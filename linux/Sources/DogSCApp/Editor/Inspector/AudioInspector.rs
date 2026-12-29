@@ -117,7 +117,7 @@ impl AudioPlayer {
 }
 
 #[derive(Default)]
-pub(super) struct Mixer {
+pub(crate) struct Mixer {
     players: HashMap<usize, AudioPlayer>,
     // Projects are immutable snapshots. Reuse one rendered effects track
     // across seeks, and rebuild on edits, undo or redo.
@@ -143,7 +143,7 @@ impl Mixer {
         Ok(())
     }
 
-    pub(super) fn sync(
+    pub(crate) fn sync(
         &mut self,
         project: &Rc<Project>,
         position: f64,
@@ -207,12 +207,12 @@ impl Mixer {
     }
 }
 
-struct Recording {
+pub(crate) struct Recording {
     pipeline: gst::Pipeline,
     bus: gst::Bus,
     _temporary: tempfile::TempDir,
-    path: PathBuf,
-    elapsed: f64,
+    pub(crate) path: PathBuf,
+    pub(crate) elapsed: f64,
     peak: f64,
     last_signal: f64,
     last_packet: Instant,
@@ -226,7 +226,7 @@ impl Drop for Recording {
 }
 
 impl Recording {
-    fn new(mic: &str) -> Result<Self> {
+    pub(crate) fn new(mic: &str) -> Result<Self> {
         if !crate::capture::audio_sources()
             .0
             .iter()
@@ -274,7 +274,7 @@ impl Recording {
         Ok(recording)
     }
 
-    fn poll(&mut self) -> Result<()> {
+    pub(crate) fn poll(&mut self) -> Result<()> {
         while let Some(message) = self.bus.pop() {
             match message.view() {
                 gst::MessageView::Element(level) => {
@@ -306,7 +306,7 @@ impl Recording {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<()> {
+    pub(crate) fn finish(&mut self) -> Result<()> {
         if !self.pipeline.send_event(gst::event::Eos::new()) {
             return Err("麦克风已断开。".into());
         }

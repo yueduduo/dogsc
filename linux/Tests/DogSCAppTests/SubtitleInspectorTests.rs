@@ -35,6 +35,99 @@ fn visit(widget: &gtk::Widget, action: &mut impl FnMut(&gtk::Widget)) {
     }
 }
 
+fn component(root: &impl IsA<gtk::Widget>, class: &str) -> gtk::Widget {
+    let mut found = None;
+    visit(root.upcast_ref(), &mut |w| {
+        if w.style_context().has_class(class) && w.is_mapped() {
+            found = Some(w.clone());
+        }
+    });
+    found.unwrap_or_else(|| panic!("missing visible {class}"))
+}
+
+// Draw the real control at 2x. Bounds are measured on the painted path rather
+// than the larger accessible target (especially for GtkSwitch).
+fn ink_size(control: &gtk::Widget) -> (i32, i32) {
+    let (width, height) = (
+        2 * control.allocated_width(),
+        2 * control.allocated_height(),
+    );
+    let mut surface = ImageSurface::create(Format::A8, width, height).unwrap();
+    {
+        let cr = Context::new(&surface).unwrap();
+        cr.scale(2., 2.);
+        control.draw(&cr);
+    }
+    let stride = surface.stride();
+    let pixels = surface.data().unwrap();
+    let (mut left, mut top, mut right, mut bottom) = (width, height, -1, -1);
+    for y in 0..height {
+        for x in 0..width {
+            if pixels[(y * stride + x) as usize] >= 112 {
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    (right - left + 1, bottom - top + 1)
+}
+
+#[test]
+fn gtk_subtitle_glyphs_and_controls_at_retina_scale() {
+    let Some(f) = fixture::open() else {
+        return;
+    };
+    let (library, side) = {
+        let mut e = f.state.borrow_mut();
+        e.tab(Tab::Subtitle, None);
+        e.add_subtitle();
+        (e.panel.clone(), e.inspector.clone())
+    };
+    let settle = || {
+        for _ in 0..20 {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    settle();
+    let family = component(&side, "cue-family")
+        .downcast::<gtk::Overlay>()
+        .unwrap();
+    let arrow = component(&family, "chevron-down");
+    assert!(family.is_overlay_pass_through(&arrow));
+    let section = component(&side, "cue-disclosure");
+    for (name, icon, width, height) in [
+        ("plus", component(&library, "plus"), 13, 13),
+        ("more", component(&library, "ellipsis"), 16, 4),
+        ("collapsed", component(&library, "chevron-right"), 6, 10),
+        ("subtitle", component(&section, "subtitle"), 20, 16),
+        ("expanded", component(&section, "chevron-down"), 10, 6),
+        ("font family", arrow, 8, 5),
+        ("trash", component(&side, "trash"), 15, 14),
+        ("language switch", component(&side, "cue-language"), 47, 27),
+    ] {
+        let (w, h) = ink_size(&icon);
+        assert!(
+            (w - width).abs() <= 1 && (h - height).abs() <= 1,
+            "{name} has {w} × {h} ink, expected {width} × {height}"
+        );
+    }
+    let toggle = section.downcast::<gtk::ToggleButton>().unwrap();
+    toggle.emit_clicked();
+    settle();
+    assert!(!family.is_mapped());
+    assert!(component(&toggle, "chevron-right").is_mapped());
+    toggle.emit_clicked();
+    settle();
+    assert!(family.is_mapped());
+    assert!(component(&toggle, "chevron-down").is_mapped());
+    f.window.close();
+}
+
 #[test]
 fn gtk_subtitle_bilingual_live_styles_lock_time_split_save_and_delete() {
     let Some(f) = fixture::open() else {

@@ -43,3 +43,6 @@ pub mod title;
 pub mod transcribe;
 #[path = "../RecorderCore/VideoClip.rs"]
 pub mod video;
+
+#[path = "Editor/GpuiWorkspace.rs"]
+pub mod workspace;

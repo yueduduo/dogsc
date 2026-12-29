@@ -14,6 +14,8 @@ use std::{
 struct Journal {
     kind: String,
     markers: Vec<f64>,
+    #[serde(default)]
+    names: Vec<String>,
 }
 
 fn journal(root: &Path) -> Result<PathBuf> {
@@ -24,7 +26,7 @@ fn journal(root: &Path) -> Result<PathBuf> {
     Ok(dir.join("recording.json"))
 }
 
-pub(crate) fn save(root: &Path, kind: &str, markers: &[f64]) -> Result<()> {
+pub(crate) fn save(root: &Path, kind: &str, markers: &[f64], names: &[String]) -> Result<()> {
     let path = journal(root)?;
     let mut temp =
         tempfile::NamedTempFile::new_in(root.join("recovery")).map_err(|e| e.to_string())?;
@@ -33,6 +35,7 @@ pub(crate) fn save(root: &Path, kind: &str, markers: &[f64]) -> Result<()> {
         &Journal {
             kind: kind.to_owned(),
             markers: markers.to_owned(),
+            names: names.to_owned(),
         },
     )
     .map_err(|e| e.to_string())?;
@@ -47,6 +50,7 @@ fn read(root: &Path) -> Result<Journal> {
         return Ok(Journal {
             kind: "整块屏幕".into(),
             markers: vec![],
+            names: vec![],
         });
     }
     if path.canonicalize().map_err(|e| e.to_string())? != path || !path.is_file() {
@@ -60,12 +64,34 @@ fn take(root: &Path) -> Result<Project> {
         return Project::load(root);
     }
     let journal = read(root)?;
-    manifest::finish(root, &journal.kind, &journal.markers)
+    finish(root, &journal.kind, &journal.markers, &journal.names)
+}
+
+pub(crate) fn finish(
+    root: &Path,
+    kind: &str,
+    markers: &[f64],
+    names: &[String],
+) -> Result<Project> {
+    let mut project = manifest::finish(root, kind, markers)?;
+    let mut changed = false;
+    for (marker, name) in project.markers.iter_mut().zip(names) {
+        if !name.trim().is_empty() {
+            marker.name = name.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        project.save()?;
+    }
+    Ok(project)
 }
 
 pub(crate) fn join(project: &mut Project, mut part: Project) -> Result<()> {
     for (i, marker) in part.markers.iter_mut().enumerate() {
-        marker.name = format!("标记 {}", project.markers.len() + i + 1);
+        if marker.name == format!("标记 {}", i + 1) {
+            marker.name = format!("标记 {}", project.markers.len() + i + 1);
+        }
     }
     let mut combined = project.clone();
     combined.join_timeline(part);

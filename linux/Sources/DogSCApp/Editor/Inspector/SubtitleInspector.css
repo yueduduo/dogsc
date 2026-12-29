@@ -1,48 +1,92 @@
 /* Compact cue list and inspector. Keep other editor forms independent. */
-#dogsc-editor .subtitle-library, #dogsc-editor .subtitle-inspector { margin-top: 3px; }
-#dogsc-editor .subtitle-inspector { margin-left: 2px; margin-right: 2px; }
-#dogsc-editor .subtitle-library button.cue-more { min-width: 22px; padding: 0; font-weight: bold; }
+#dogsc-editor .subtitle-library { margin: 3px 0 0 -2px; }
+#dogsc-editor .subtitle-inspector { margin: 3px 2px 0; }
+#dogsc-editor .subtitle-library button.cue-more {
+  min-width: 22px; min-height: 22px; padding: 0; border-radius: 7px;
+}
+#dogsc-editor .subtitle-library button.cue-add {
+  min-height: 21px; padding: 0; font-size: 9px; font-weight: 600; color: @dog_ink;
+  box-shadow: inset 0 0 0 1px alpha(@dog_ink, 0.03);
+}
 #dogsc-editor .cue-caption, #dogsc-editor button.cue-time,
 #dogsc-editor button.cue-jump { color: @dog_mark; }
 #dogsc-editor button.cue-disclosure, #dogsc-editor button.cue-disclosure:checked {
   padding: 0; min-height: 21px; font-weight: 600; font-size: 11px;
   color: @dog_ink; background: transparent;
 }
-#dogsc-editor .subtitle-library button.cue-disclosure { min-height: 28px; }
-#dogsc-editor .subtitle-inspector button.cue-disclosure { margin-top: 12px; }
-#dogsc-editor .subtitle-inspector .cue-caption { font-size: 10px; }
-#dogsc-editor .subtitle-inspector entry { font-size: 10px; }
+#dogsc-editor .subtitle-library button.cue-disclosure { min-height: 29px; font-size: 10.5px; }
+#dogsc-editor .subtitle-inspector button.cue-disclosure { margin-top: 14px; font-size: 9.75px; }
+#dogsc-editor button.cue-disclosure .cue-chevron { color: @dog_mark; }
+#dogsc-editor .subtitle-inspector .cue-caption { font-size: 10px; color: @dog_muted; }
+#dogsc-editor .cue-text .cue-caption { font-weight: 500; font-size: 9px; }
+#dogsc-editor .cue-text entry { font-size: 9px; font-weight: 500; padding: 0 6px; }
 #dogsc-editor .subtitle-inspector button.cue-time {
-  background: transparent; padding: 0; font-size: 10px; min-height: 14px;
+  background: transparent; padding: 0; font-size: 9px; min-height: 13px;
 }
 #dogsc-editor .subtitle-inspector button.cue-time:hover { color: @dog_blue; }
-#dogsc-editor .subtitle-inspector button.remove-cue { margin-top: 9px; color: #dc382d; }
-#dogsc-editor .cue-row { padding: 0 8px; min-height: 27px; border-radius: 7px; }
+#dogsc-editor .subtitle-inspector button.remove-cue {
+  margin-top: 8px; color: #b6352c; font-size: 9.75px; font-weight: 600; min-height: 19px;
+}
+#dogsc-editor .cue-row { padding: 0 8px; min-height: 27px; border-radius: 6px; }
 #dogsc-editor .cue-row.current, #dogsc-editor button.cue-select:hover { background: @dog_well; }
 #dogsc-editor button.cue-select, #dogsc-editor .cue-row entry, #dogsc-editor .cue-row button {
-  padding: 0; background: transparent; font-size: 11px; box-shadow: none;
+  padding: 0; background: transparent; font-size: 10.5px; box-shadow: none;
+  font-weight: 500;
 }
-#dogsc-editor button.cue-jump, #dogsc-editor .cue-row .cue-caption { font-size: 11px; }
-#dogsc-editor .cue-color { border-radius: 6px; padding: 0 3px; background: @dog_well; }
+#dogsc-editor button.cue-select { color: @dog_ink; }
+#dogsc-editor button.cue-jump, #dogsc-editor .cue-row .cue-caption {
+  font-size: 10px; font-weight: 500;
+}
+#dogsc-editor .cue-family combobox button {
+  font-size: 9px; font-weight: 600; padding: 0 4px; color: @dog_ink;
+}
+#dogsc-editor .cue-family combobox arrow { opacity: 0; min-width: 10px; min-height: 7px; }
+#dogsc-editor .cue-family .chevron-down { color: @dog_muted; }
+#dogsc-editor .cue-property .cue-caption { font-size: 9.75px; font-weight: 500; color: @dog_muted; }
+#dogsc-editor .cue-color {
+  border-radius: 6px; padding: 0 3px; background: alpha(@dog_ink, 0.04);
+}
 #dogsc-editor .cue-color entry, #dogsc-editor .cue-color button {
-  background: transparent; padding: 0 3px; min-height: 21px; min-width: 12px;
+  background: transparent; padding: 0 3px; min-height: 21px; min-width: 12px; font-size: 10px;
 }
-#dogsc-editor .cue-color colorswatch, #dogsc-editor .cue-color colorswatch overlay {
-  min-width: 12px; min-height: 12px; border-radius: 4px; padding: 0; margin: 0;
+#dogsc-editor .cue-color colorswatch { border: 0; padding: 0; margin: 0; }
+#dogsc-editor entry.cue-number {
+  padding: 0 5px; min-width: 23px; min-height: 20px;
+  font-size: 9.75px; font-weight: 500; background: alpha(@dog_ink, 0.04);
 }
-#dogsc-editor entry.cue-number { padding: 0 3px; min-width: 27px; min-height: 21px; }
+/* The slider travels one thumb radius inside the rail, which spans the
+   entire property column even at the minimum and maximum values. */
+#dogsc-editor .cue-property scale { padding: 0 5px; }
+#dogsc-editor .cue-property scale trough, #dogsc-editor .cue-property scale highlight {
+  min-height: 2px; padding: 0; margin: 0; border: 0;
+}
+#dogsc-editor .cue-property scale trough {
+  box-shadow: -5px 0 @dog_blue, 5px 0 alpha(@dog_ink, 0.14);
+}
+#dogsc-editor.dark .cue-property scale trough {
+  box-shadow: -5px 0 #88c3ff, 5px 0 #3b3b3b;
+}
+#dogsc-editor .cue-property scale slider {
+  min-width: 10px; min-height: 10px; margin: -4px 0; padding: 0; border: none;
+  box-shadow: 0 0 1px alpha(@dog_ink,0.12), 0 1px 2px rgba(0,0,0,0.18);
+}
+#dogsc-editor switch.cue-language { color: alpha(@dog_ink, 0.15); min-height: 14px; }
+#dogsc-editor switch.cue-language:hover { color: alpha(@dog_ink, 0.22); }
+#dogsc-editor switch.cue-language:checked { color: @dog_blue; }
 #dogsc-editor button.cue-bold {
-  min-width: 21px; padding: 0; font-weight: bold;
+  min-width: 21px; min-height: 21px; padding: 0; font-weight: bold; font-size: 10px;
 }
 #dogsc-editor button.cue-bold:checked { background: @dog_wash; color: @dog_ink; }
-#dogsc-editor .cue-motion { padding: 2px; border-radius: 7px; background: @dog_well; }
+#dogsc-editor .cue-motion {
+  padding: 2px; margin-top: 1px; border-radius: 7px; background: #ebebeb;
+}
 #dogsc-editor .cue-motion button {
-  border-radius: 5px; background: transparent; color: @dog_muted; font-size: 10px;
-  padding: 0; min-height: 18px;
+  border-radius: 5px; background: transparent; color: @dog_muted; font-size: 9.5px;
+  padding: 0; min-height: 19px;
 }
 #dogsc-editor .cue-motion button:hover { color: @dog_blue; }
 #dogsc-editor .cue-motion button:checked {
-  background: white; box-shadow: 0 1px 3px rgba(0,0,0,0.15); color: @dog_ink;
+  background: white; box-shadow: 0 1px 2px rgba(0,0,0,0.13); color: @dog_ink; font-weight: 600;
 }
 #dogsc-editor.dark button.cue-disclosure, #dogsc-editor.dark button.cue-select,
 #dogsc-editor.dark .cue-row entry, #dogsc-editor.dark .cue-row button,
@@ -51,9 +95,15 @@
   background: transparent; color: #e6ecf1;
 }
 #dogsc-editor.dark .cue-row.current, #dogsc-editor.dark button.cue-select:hover,
-#dogsc-editor.dark .cue-motion, #dogsc-editor.dark .cue-color { background: #222; }
+#dogsc-editor.dark .cue-color { background: #222; }
+#dogsc-editor.dark .cue-motion { background: #090909; }
 #dogsc-editor.dark .cue-motion button:checked, #dogsc-editor.dark button.cue-bold:checked {
   background: #41444c; color: white;
 }
 #dogsc-editor.dark .cue-caption, #dogsc-editor.dark .cue-row button { color: #aab2bd; }
+#dogsc-editor.dark .cue-family .chevron-down, #dogsc-editor.dark button.cue-disclosure .cue-chevron,
+#dogsc-editor.dark .cue-text .cue-caption, #dogsc-editor.dark .cue-property .cue-caption { color: #aab2bd; }
+#dogsc-editor.dark switch.cue-language { color: alpha(white, 0.22); }
+#dogsc-editor.dark switch.cue-language:hover { color: alpha(white, 0.31); }
+#dogsc-editor.dark switch.cue-language:checked { color: #88c3ff; }
 #dogsc-editor.dark .subtitle-inspector button.remove-cue { color: #ff9388; background: transparent; }

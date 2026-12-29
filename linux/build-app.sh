@@ -62,11 +62,11 @@ Priority: optional
 Maintainer: DogSC contributors <noreply@github.com>
 Homepage: https://github.com/laogou717/dogsc
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
-Depends: libc6 (>= 2.31), libgcc-s1, libfontconfig1, libgtk-3-0 (>= 3.24), libgstreamer1.0-0 (>= 1.16), libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-pulseaudio, ffmpeg (>= 7:4.2), x11-xserver-utils, pulseaudio-utils, util-linux, coreutils, xdg-utils
-Recommends: fonts-noto-cjk
+Depends: libc6 (>= 2.31), libgcc-s1, libfontconfig1, libgtk-3-0 (>= 3.24), libxkbcommon-x11-0, libvulkan1, libxcb1, libgstreamer1.0-0 (>= 1.16), libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, gstreamer1.0-pulseaudio, ffmpeg (>= 7:4.2), x11-xserver-utils, pulseaudio-utils, util-linux, coreutils, xdg-utils
+Recommends: fonts-noto-cjk, xdg-desktop-portal, xdg-desktop-portal-gtk
 Description: DogSC desktop recorder and editor for Ubuntu 20.04
  Capture Xorg screens, regions and windows with optional camera and audio,
- edit the timeline in the app or through MCP, and export using FFmpeg.
+ edit the timeline in GPUI or through MCP, and export using FFmpeg.
 CONTROL
 
 dpkg-deb --root-owner-group -Zxz --build "$stage" "dist/dogsc_${version}_${arch}.deb"

@@ -1,7 +1,10 @@
 //! Xorg desktop capture in physical pixels. System sound is recorded in the
 //! main movie. Microphone and webcam stay independently editable.
+#[path = "RecordingQualityWarningMonitor.rs"]
+mod monitor;
 #[path = "WindowCapture.rs"]
 mod window;
+pub use monitor::RecordingHealth;
 use regex::Regex;
 use std::{
     env,
@@ -296,7 +299,14 @@ fn command(
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
-        "error",
+        if config.mic.is_some() {
+            "level+info"
+        } else {
+            "error"
+        },
+        "-nostats",
+        "-progress",
+        "pipe:2",
         "-n",
         "-copyts",
         "-xerror",
@@ -406,11 +416,19 @@ fn command(
             ]);
         }
         if let Some(id) = audio {
+            let filter =
+                if mic.as_deref() == Some(id) {
+                    concat!("aresample=48000:async=1:first_pts=0,",
+                    "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,",
+                    "ametadata=print:key=lavfi.astats.Overall.RMS_level")
+                } else {
+                    "aresample=48000:async=1:first_pts=0"
+                };
             cmd.args([
                 "-map",
                 id,
                 "-filter:a:0",
-                "aresample=48000:async=1:first_pts=0",
+                filter,
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -447,6 +465,7 @@ fn command(
 pub struct Recorder {
     pub clicks: Vec<Click>,
     child: Child,
+    monitor: monitor::Monitor,
     pointer: Option<Pointer>,
     window: Option<window::Worker>,
     started: Instant,
@@ -491,15 +510,23 @@ impl Recorder {
             None
         };
         let (mut cmd, outputs) = command(&config, &root.join("media"), rect, epoch);
-        let child = cmd
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(reader)
-            .stderr(stderr)
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("无法启动录制，请检查 FFmpeg 和 util-linux。{e}"))?;
+        let monitor =
+            monitor::Monitor::new(child.stderr.take().unwrap(), stderr, config.mic.is_some())
+                .map_err(|e| {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    format!("无法读取录制状态 · {e}")
+                })?;
         Ok(Self {
             clicks: vec![],
             child,
+            monitor,
             pointer,
             window: window.zip(writer).map(|(w, out)| w.stream(out, config.fps)),
             started,
@@ -519,6 +546,9 @@ impl Recorder {
         self.ended
             .unwrap_or_else(|| self.started.elapsed())
             .as_secs_f64()
+    }
+    pub fn health(&self) -> RecordingHealth {
+        self.monitor.snapshot(self.started)
     }
 
     fn log_tail(&self) -> String {
@@ -556,6 +586,7 @@ impl Recorder {
                 }
             }
         };
+        self.monitor.finish();
         if let Some(window) = self.window.take() {
             window.join().map_err(|e| format!("窗口录制中断。{e}"))?;
         }

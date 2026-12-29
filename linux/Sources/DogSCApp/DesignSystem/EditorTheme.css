@@ -22,7 +22,7 @@
   box-shadow: none; padding: 0; border: 0; margin: 0; border-radius: 10px;
 }
 #dogsc-editor headerbar {
-  min-height: 40px; padding: 0 9px;
+  min-height: 40px; padding: 0 10px;
   border: none; border-bottom: 1px solid @dog_rule; border-radius: 10px 10px 0 0;
   box-shadow: none; text-shadow: none;
 }
@@ -74,13 +74,13 @@
 #dogsc-editor #traffic:hover button.traffic.maximize { background: #28c840; color: #075d15; }
 
 #dogsc-editor #rail {
-  background: white; border-right: 1px solid @dog_rule; padding: 6px 4px;
+  background: white; border-right: 1px solid @dog_rule; padding: 8px 4px;
 }
 #dogsc-editor #rail button {
   padding: 0; min-width: 36px; min-height: 27px; border-radius: 9px;
   font-size: 10px; font-weight: 500; color: @dog_body;
 }
-#dogsc-editor #rail button.rail-button { min-height: 42px; }
+#dogsc-editor #rail button.rail-button { min-height: 42px; font-size: 9px; }
 #dogsc-editor #rail button.selected { background: #ebf0f9; color: @dog_blue; font-weight: 600; }
 #dogsc-editor #stage {
   background: @dog_page; padding: 14px 16px 9px;
@@ -95,7 +95,7 @@
 #dogsc-editor #transport, #dogsc-editor #preview-tools { color: @dog_muted; }
 #dogsc-editor #preview-tools {margin-top: 6px;}
 #dogsc-editor #tools {
-  border-bottom: 1px solid @dog_rule; background: @dog_sheet; padding: 5px 8px; min-height: 25px;
+  border-bottom: 1px solid @dog_rule; background: @dog_sheet; padding: 7px 6px 3px 8px; min-height: 25px;
 }
 #dogsc-editor #tools .ai { font-weight: 600; color: @dog_ink; }
 #dogsc-editor #tools .shortcut { color: @dog_muted; }
@@ -175,15 +175,13 @@
 #dogsc-editor .panel-heading button { background: transparent; color: @dog_muted; padding: 0; min-width: 17px; }
 #dogsc-editor .panel-heading button:hover { background: @dog_well; color: @dog_ink; }
 #dogsc-editor .panel-title { font-weight: 600; font-size: 12px; }
-#dogsc-editor #tools button.icon-button { min-width: 15px; padding: 0 2px; min-height: 20px; }
 #dogsc-editor #tools button.track-visibility { color: @dog_blue; background: @dog_wash; }
 #dogsc-editor #tools button.ai { color: @dog_ink; }
-#dogsc-editor #stage #preview-tools button.global { color: @dog_blue; }
+#dogsc-editor #stage #preview-tools button.fit-aspect { color: @dog_blue; }
 #dogsc-editor #tools .group button, #dogsc-editor #stage .group button {
   min-width: 24px; min-height: 20px; padding: 0 1px; font-size: 10px;
 }
 #dogsc-editor #stage scale { padding: 4px 2px; }
-#dogsc-editor #stage #transport scale { margin-left: 1px; }
 #dogsc-editor #stage scale slider { min-height: 9px; min-width: 9px; }
 #dogsc-editor #stage scale highlight { margin: 0; padding: 0; }
 #dogsc-editor #stage #seekbar { padding: 8px 2px 0; }
@@ -195,7 +193,60 @@
   box-shadow: 0 1px 3px rgba(0,0,0,0.16);
 }
 #dogsc-editor.dark #tools button.ai { color: #f4f6f9; }
-#dogsc-editor.dark #tools button.track-visibility, #dogsc-editor.dark #stage #preview-tools button.global {
+#dogsc-editor.dark #tools button.track-visibility, #dogsc-editor.dark #stage #preview-tools button.fit-aspect {
   color: #88c3ff;
 }
 #dogsc-editor.dark .panel-heading button { color: #aab2bd; background: transparent; }
+
+/* Window chrome and the monitor/timeline use different button metrics. */
+#dogsc-editor headerbar .dog-mark { color: @dog_ink; }
+#dogsc-editor.dark headerbar .dog-mark { color: #f4f6f9; }
+#dogsc-editor headerbar button.icon-button {
+  min-width: 22px; min-height: 22px; padding: 0; margin: 7px 0;
+}
+#dogsc-editor headerbar button.chevron-down { min-width: 17px; }
+#dogsc-editor headerbar button.pencil { min-width: 16px; }
+#dogsc-editor headerbar button.folder { margin-left: 5px; }
+#dogsc-editor headerbar button.scene-presets, #dogsc-editor headerbar button.export-preferences {
+  font-size: 9px; font-weight: 600; padding: 0 6px; margin: 7px 0;
+}
+#dogsc-editor headerbar button.export-preferences { padding-right: 22px; }
+#dogsc-editor headerbar button.scene-presets { padding-right: 7px; }
+#dogsc-editor headerbar button.primary { font-size: 10px; }
+#dogsc-editor headerbar separator { margin: 14px 4px; }
+#dogsc-editor #rail button.global { margin-bottom: 3px; padding-left: 1px; }
+#dogsc-editor #rail button.selected {
+  background-image: linear-gradient(to bottom, transparent 35%, @dog_blue 35%, @dog_blue 65%, transparent 65%);
+  background-size: 2px 100%; background-repeat: no-repeat; background-position: left;
+}
+#dogsc-editor #rail button.icon-button { min-height: 20px; }
+#dogsc-editor #stage #transport button.icon-button { min-width: 22px; padding: 0; }
+#dogsc-editor #stage #transport button.volume { min-width: 15px; }
+#dogsc-editor #stage #transport scale { margin-left: 0; margin-right: 3px; }
+#dogsc-editor #stage #preview-tools button.icon-button { min-width: 23px; padding: 0; }
+#dogsc-editor #stage #preview-tools button.fit-aspect { padding: 0 10px 0 7px; font-size: 9px; }
+#dogsc-editor #stage #preview-tools button.fit-aspect image {color: @dog_muted;}
+#dogsc-editor #stage #preview-tools button.fullscreen { margin-right: 0; min-width: 19px; }
+#dogsc-editor #stage #preview-tools .group button {
+  padding: 0; min-width: 29px; min-height: 17px; font-size: 9px;
+}
+#dogsc-editor #stage #preview-tools separator { margin: 5px 5px; }
+#dogsc-editor #tools button.icon-button { min-width: 22px; min-height: 21px; padding: 0; }
+#dogsc-editor #tools button.icon-button:disabled { color: alpha(@dog_muted,0.30); background: transparent; }
+#dogsc-editor.dark #tools button.icon-button:disabled { color: rgba(207,212,219,0.30); }
+#dogsc-editor #tools button.ai { font-size: 10px; padding: 0 4px 0 8px; }
+#dogsc-editor #tools separator { margin: 6px 5px; }
+#dogsc-editor #tools separator.history-divider { margin: 6px 2px; }
+#dogsc-editor #tools separator.zoom-divider { margin: 6px 7px 6px 8px; }
+#dogsc-editor #tools button.timeline-minus { min-width: 19px; padding-left: 3px; }
+#dogsc-editor #tools button.timeline-plus { margin: 0 1px; }
+#dogsc-editor #tools button.microphone { margin: 0 0 0 2px; }
+#dogsc-editor #tools button.magnet { margin: 0 2px; }
+#dogsc-editor #tools .group { margin: 1px 0; padding: 2px; }
+#dogsc-editor #tools .group button { min-height: 19px; }
+#dogsc-editor .panel-heading button.icon-button { min-height: 17px; padding: 0 0 3px; }
+#dogsc-editor .panel-heading button.panel-left,
+#dogsc-editor .panel-heading button.panel-right { min-width: 15px; }
+#dogsc-editor #stage #preview-tools button.fit-aspect label { font-weight: bold; }
+#dogsc-editor #stage #preview-tools button.repeat { min-width: 24px; margin-right: 1px; }
+#dogsc-editor.dark #stage #preview-tools button.fit-aspect image { color: #cfd4db; }

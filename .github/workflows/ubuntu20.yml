@@ -9,6 +9,7 @@ on:
       - 'Resources/Fonts/**'
       - 'Resources/en.lproj/Localizable.strings'
       - 'Resources/Support/Soundtrack/Interaction/**'
+      - 'Resources/Support/AppreciationCode.jpg'
       - 'LICENSE'
       - '.github/workflows/ubuntu20.yml'
   pull_request:
@@ -19,6 +20,7 @@ on:
       - 'Resources/Fonts/**'
       - 'Resources/en.lproj/Localizable.strings'
       - 'Resources/Support/Soundtrack/Interaction/**'
+      - 'Resources/Support/AppreciationCode.jpg'
       - 'LICENSE'
       - '.github/workflows/ubuntu20.yml'
   workflow_dispatch:
@@ -30,7 +32,7 @@ jobs:
   desktop:
     runs-on: ubuntu-latest
     container: ubuntu:20.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DEBIAN_FRONTEND: noninteractive
       CARGO_TERM_COLOR: always
@@ -43,17 +45,33 @@ jobs:
             libgtk-3-dev libfontconfig1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
             gstreamer1.0-pulseaudio ffmpeg fonts-noto-cjk pulseaudio pulseaudio-utils \
-            x11-xserver-utils x11-utils xvfb xauth util-linux xdg-utils dbus
+            x11-xserver-utils x11-utils xvfb xauth util-linux xdg-utils dbus \
+            openbox libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 unzip
+      - name: Prepare SwiftShader for headless GPUI tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/swiftshader"
+          cd "$RUNNER_TEMP/swiftshader"
+          curl -fsSL --retry 3 -o chrome.zip https://storage.googleapis.com/chrome-for-testing-public/143.0.7499.169/linux64/chrome-linux64.zip
+          echo "cbf761db63886219add34c7c0177c4bb5c0821d394f64fc3a33ad49c41c45e9c  chrome.zip" | sha256sum -c -
+          unzip -jo chrome.zip '*/libvk_swiftshader.so' '*/vk_swiftshader_icd.json'
+          echo "VK_ICD_FILENAMES=$PWD/vk_swiftshader_icd.json" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Compare Rust pixel processing with the original C implementation
         working-directory: linux
-        run: ./Tools/check-pixels.sh
+        run: |
+          ./Tools/check-pixels.sh
+          rustc --edition=2021 --test Tools/ReviewFrames.rs -o "$RUNNER_TEMP/test-frames"
+          "$RUNNER_TEMP/test-frames"
+          cargo test --locked --example index-video
       - name: Test capture, editing, and export
         working-directory: linux
         run: dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' cargo test --locked -- --test-threads=1
+      - name: Compare the actual GPUI window with macOS at both scale factors
+        working-directory: linux
+        run: ./Tools/check-gpui.sh
       - name: Build and verify Debian package
         working-directory: linux
         run: |

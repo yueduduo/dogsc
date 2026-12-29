@@ -217,6 +217,9 @@ impl Project {
                 "shadowOpacity":0,"shadowRadius":0,"shadowOffsetX":0,"shadowOffsetY":0,
                 "backdropBlur":0,"layerIndex":index
             });
+            if let Some(title) = &s.html {
+                encoded["linuxMotionTitle"] = json!(title);
+            }
             s.motion.write(&mut encoded);
             stickers.push(encoded);
         }
@@ -497,6 +500,8 @@ impl Project {
             let y = number(&s["position"], "y")? - height / 2.;
             let (title, motion) = crate::title::decode(s)?;
             p.stickers.push(Sticker {
+                html: serde_json::from_value(s["linuxMotionTitle"].clone())
+                    .map_err(|e| e.to_string())?,
                 title,
                 motion,
                 start,

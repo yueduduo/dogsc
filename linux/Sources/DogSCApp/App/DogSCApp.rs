@@ -1,10 +1,13 @@
 //! Desktop and terminal entry points share the exact same recorder and renderer.
+#[cfg(test)]
 #[path = "../Capture/RegionSelection.rs"]
 mod area;
 #[path = "../DesignSystem/AppTypography.rs"]
 mod fonts;
+#[cfg(test)]
 #[path = "../Capture/RecorderSetupSurface.rs"]
 mod gui;
+#[cfg(test)]
 #[path = "../Onboarding/FirstUseTour.rs"]
 mod onboarding;
 use clap::{Parser, Subcommand};
@@ -246,7 +249,10 @@ fn doctor() -> Result<()> {
 fn run() -> Result<()> {
     let action = Cli::parse().action.unwrap_or(Action::Gui { path: None });
     match action {
-        Action::Gui { path } => gui::run(path)?,
+        Action::Gui { path } => {
+            fonts::register();
+            dogsc::workspace::run(path)?;
+        }
         Action::Doctor => doctor()?,
         Action::List => {
             for (name, (x, y, w, h)) in capture::monitors()?.into_iter().chain(capture::windows()?)

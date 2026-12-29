@@ -16,10 +16,10 @@ const UNSUPPORTED: &str =
 const LIMIT: usize = 64 * 1024;
 
 #[derive(Debug)]
-struct Title {
-    card: TitleCard,
-    motion: StickerMotion,
-    duration: f64,
+pub(crate) struct Title {
+    pub(crate) card: TitleCard,
+    pub(crate) motion: StickerMotion,
+    pub(crate) duration: f64,
 }
 
 #[derive(Default, Deserialize)]
@@ -217,7 +217,7 @@ fn parse(html: &str) -> Result<Title> {
     })
 }
 
-fn read(path: &Path) -> Result<Title> {
+pub(crate) fn read(path: &Path) -> Result<Title> {
     if !path
         .extension()
         .and_then(|e| e.to_str())
@@ -265,8 +265,20 @@ impl Editor {
             .flatten();
         dialog.close();
         let Some(path) = path else { return };
-        match read(&path) {
-            Ok(t) => self.import_title_dialog(t.card, t.motion, t.duration),
+        self.import_html_path(&path);
+    }
+
+    pub(super) fn import_html_path(&mut self, path: &Path) {
+        match read(path) {
+            Ok(t) => self.import_title_dialog(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                t.card,
+                t.motion,
+                t.duration,
+            ),
             Err(e) => self.note(&e),
         }
     }

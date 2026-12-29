@@ -1,16 +1,14 @@
 use super::*;
 
 impl Editor {
-    pub(super) fn clip_fields(&self) {
-        let (h, panel, side) = (&self.handle, &self.panel, &self.inspector);
-        heading(panel, "素材");
-        panel.add(&button(h, "＋  添加视频", Self::append));
-        panel.add(&button(h, "导入工程片段", Self::append_project));
+    pub(super) fn clip_list(&self, panel: &gtk::Box) {
+        let h = &self.handle;
         let mut t = 0.;
         let index = self.index();
         for (i, s) in self.project.segments.iter().enumerate() {
             let target = t + 1e-8;
-            self.list_item(
+            self.list_item_in(
+                panel,
                 &format!("{}    第 {} 段   {:.2}×", clock(t), i + 1, s.speed),
                 index == i,
                 move |editor| editor.seek(target, false),
@@ -26,13 +24,19 @@ impl Editor {
             panel.add(&controls);
             for mark in &self.project.markers {
                 let at = mark.time;
-                self.list_item(
+                self.list_item_in(
+                    panel,
                     &format!("{}    {}", clock(at), mark.name),
                     false,
                     move |e| e.seek(at, false),
                 );
             }
         }
+    }
+    pub(super) fn clip_fields(&self) {
+        let (h, side) = (&self.handle, &self.inspector);
+        self.library_panel();
+        let index = self.index();
         let clip = &self.project.segments[index];
         let src = &self.project.sources[clip.source];
         heading(side, &format!("第 {} 段", index + 1));

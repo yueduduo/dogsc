@@ -67,13 +67,102 @@ pub fn picture_in_picture(parent: &gtk::Window, device: &str) -> Result<bool, St
 
 fn preview_device(parent: &gtk::Window, device: &str, show_script: bool) -> Result<bool, String> {
     gst::init().map_err(|e| e.to_string())?;
-    let camera = Camera::new("v4l2src")?;
-    camera
-        .0
-        .by_name("camera")
-        .ok_or("找不到摄像头组件")?
-        .set_property("device", device);
-    setup(parent, camera, show_script)
+    setup(parent, Camera::device(device)?, show_script)
+}
+
+impl Camera {
+    fn device(device: &str) -> Result<Self, String> {
+        let camera = Camera::new("v4l2src")?;
+        camera
+            .0
+            .by_name("camera")
+            .ok_or("找不到摄像头组件")?
+            .set_property("device", device);
+
+        Ok(camera)
+    }
+}
+
+pub(crate) struct CameraFrames {
+    _pipeline: Camera,
+    sink: AppSink,
+    bus: gst::Bus,
+    last: Instant,
+    filter: Option<PreviewFilter>,
+}
+impl CameraFrames {
+    pub(crate) fn open(device: &str) -> Result<Self, String> {
+        Self::start(Camera::device(device)?)
+    }
+    #[cfg(test)]
+    pub(crate) fn synthetic() -> Result<Self, String> {
+        Self::start(Camera::new("videotestsrc is-live=true")?)
+    }
+    fn start(camera: Camera) -> Result<Self, String> {
+        let sink = camera
+            .0
+            .by_name("preview")
+            .and_then(|e| e.downcast::<AppSink>().ok())
+            .ok_or("找不到预览组件 appsink")?;
+        let bus = camera.0.bus().ok_or("无法创建相机预览")?;
+        camera
+            .0
+            .set_state(gst::State::Playing)
+            .map_err(|_| "无法打开摄像头，请检查设备权限或关闭占用摄像头的应用。")?;
+        Ok(Self {
+            _pipeline: camera,
+            sink,
+            bus,
+            last: Instant::now(),
+            filter: None,
+        })
+    }
+    pub(crate) fn poll(&mut self, settings: Beauty) -> Result<Option<Vec<u8>>, String> {
+        if let Some(m) = self
+            .bus
+            .pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])
+        {
+            return Err(match m.view() {
+                gst::MessageView::Error(e) => e.error().to_string(),
+                _ => "摄像头已断开".into(),
+            });
+        }
+        if self.last.elapsed() > Duration::from_secs(8) {
+            return Err("等待摄像头画面超时".into());
+        }
+        let Some(sample) = self.sink.try_pull_sample(gst::ClockTime::ZERO) else {
+            return Ok(None);
+        };
+        let Some(frame) = sample.buffer().and_then(|b| b.map_readable().ok()) else {
+            return Ok(None);
+        };
+        // Negotiated RGB rows are exactly 480 * 3 bytes, aligned to 4.
+        let raw = frame.as_slice().to_vec();
+        let pixels = if settings.enabled() {
+            if self.filter.as_ref().is_none_or(|f| f.settings != settings) {
+                self.filter = Some(PreviewFilter::new(settings)?)
+            }
+            self.filter.as_ref().unwrap().apply(raw)?
+        } else {
+            self.filter = None;
+            Some(raw)
+        };
+        if pixels.is_some() {
+            self.last = Instant::now();
+        }
+        Ok(pixels)
+    }
+}
+pub(crate) fn apply_camera(mirror: bool, beauty: Beauty) {
+    DRAFT.with(|draft| {
+        let mut d = draft.borrow_mut();
+        d.record_mirror = mirror;
+        d.preview_mirror = mirror;
+        d.beauty = beauty;
+        if beauty.enabled() {
+            d.previous = beauty;
+        }
+    });
 }
 
 struct Camera(gst::Pipeline);
@@ -97,16 +186,7 @@ impl Drop for Camera {
 }
 
 fn setup(parent: &gtk::Window, camera: Camera, show_script: bool) -> Result<bool, String> {
-    let sink = camera
-        .0
-        .by_name("preview")
-        .and_then(|e| e.downcast::<AppSink>().ok())
-        .ok_or("找不到预览组件 appsink")?;
-    let bus = camera.0.bus().ok_or("无法创建相机预览")?;
-    camera
-        .0
-        .set_state(gst::State::Playing)
-        .map_err(|_| "无法打开摄像头，请检查设备权限或关闭占用摄像头的应用。")?;
+    let mut frames = CameraFrames::start(camera)?;
 
     let dialog = gtk::Dialog::with_buttons(
         Some("摄像头预览"),
@@ -204,45 +284,15 @@ fn setup(parent: &gtk::Window, camera: Camera, show_script: bool) -> Result<bool
     let error = Rc::clone(&failure);
     let check = dialog.clone();
     let flip = mirror.clone();
-    let mut last = Instant::now();
-    let mut filter: Option<PreviewFilter> = None;
     let timer = glib::timeout_add_local(Duration::from_millis(40), move || {
-        let problem = bus
-            .pop_filtered(&[gst::MessageType::Error, gst::MessageType::Eos])
-            .map(|m| match m.view() {
-                gst::MessageView::Error(e) => e.error().to_string(),
-                _ => "摄像头已断开".into(),
-            });
-        if let Some(sample) = sink.try_pull_sample(gst::ClockTime::ZERO) {
-            if let Some(frame) = sample.buffer().and_then(|b| b.map_readable().ok()) {
-                // Negotiated RGB rows are exactly 480 * 3 bytes, aligned to 4.
-                let settings = selected();
-                let raw = frame.as_slice().to_vec();
-                let output = (|| -> Result<Option<Vec<u8>>, String> {
-                    if !settings.enabled() {
-                        filter = None;
-                        return Ok(Some(raw));
-                    }
-                    if filter.as_ref().is_none_or(|f| f.settings != settings) {
-                        filter = Some(PreviewFilter::new(settings)?);
-                    }
-                    filter.as_ref().unwrap().apply(raw)
-                })();
-                let pixels = match output {
-                    Ok(Some(data)) => glib::Bytes::from_owned(data),
-                    Err(message) => {
-                        *error.borrow_mut() = Some(message);
-                        check.response(Response::Reject);
-                        return ControlFlow::Continue;
-                    }
-                    Ok(None) => {
-                        if last.elapsed() > Duration::from_secs(8) {
-                            *error.borrow_mut() = Some("美颜预览超时。".into());
-                            check.response(Response::Reject);
-                        }
-                        return ControlFlow::Continue;
-                    }
-                };
+        match frames.poll(selected()) {
+            Err(e) => {
+                *error.borrow_mut() = Some(e);
+                check.response(Response::Reject);
+            }
+            Ok(None) => (),
+            Ok(Some(bytes)) => {
+                let pixels = glib::Bytes::from_owned(bytes);
                 let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
                     &pixels,
                     gdk_pixbuf::Colorspace::Rgb,
@@ -257,20 +307,14 @@ fn setup(parent: &gtk::Window, camera: Camera, show_script: bool) -> Result<bool
                 } else {
                     image.set_from_pixbuf(Some(&pixbuf));
                 }
-                last = Instant::now();
                 check.set_response_sensitive(Response::Accept, true);
             }
-        }
-        if problem.is_some() || last.elapsed() > Duration::from_secs(8) {
-            *error.borrow_mut() = Some(problem.unwrap_or_else(|| "等待摄像头画面超时".into()));
-            check.response(Response::Reject);
         }
         ControlFlow::Continue
     });
     dialog.show_all();
     let response = dialog.run();
     timer.remove();
-    drop(camera);
     let (start, end) = buffer.bounds();
     DRAFT.with(|draft| {
         if response != Response::Accept {

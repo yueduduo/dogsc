@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Role {
+pub enum Role {
     Main,
     Camera,
     Mic,
@@ -94,15 +94,15 @@ impl Stream {
 }
 
 #[derive(Default)]
-pub(super) struct Preview {
+pub struct Preview {
     pub(super) streams: Vec<Stream>,
     source: Option<(PathBuf, bool)>,
     pub(super) pending: Option<(f64, f64, f64)>,
-    pub(super) playing: bool,
+    pub playing: bool,
 }
 
 impl Preview {
-    fn seek(
+    pub fn seek(
         &mut self,
         project: &Project,
         at: f64,
@@ -145,7 +145,7 @@ impl Preview {
         self.advance()
     }
 
-    pub(super) fn volume(&self, project: &Project, index: usize, volume: f64) {
+    pub(crate) fn volume(&self, project: &Project, index: usize, volume: f64) {
         let (system, mic) = project.segments[index].audio.levels(project);
         for stream in &self.streams {
             let gain = if stream.role == Role::Mic {
@@ -199,7 +199,7 @@ impl Preview {
         Ok(())
     }
 
-    fn poll(&mut self) -> Result<(bool, bool)> {
+    pub fn poll(&mut self) -> Result<(bool, bool)> {
         let (mut updated, mut eos) = (false, false);
         for stream in &mut self.streams {
             while let Some(message) = stream.bus.pop() {
@@ -229,7 +229,7 @@ impl Preview {
         Ok((updated, eos))
     }
 
-    fn position(&self) -> Option<f64> {
+    pub fn position(&self) -> Option<f64> {
         if !self.playing || self.streams.iter().any(|s| s.waiting) {
             return None;
         }
@@ -241,7 +241,7 @@ impl Preview {
         Some(t.nseconds() as f64 / 1e9)
     }
 
-    pub(super) fn frame(&self, role: Role) -> Option<ImageSurface> {
+    pub fn frame(&self, role: Role) -> Option<ImageSurface> {
         self.streams.iter().find(|s| s.role == role)?.frame()
     }
 }
@@ -341,6 +341,7 @@ impl Editor {
         self.poll_job();
         self.sync_video_layers();
         if self.thumbnails.poll() {
+            self.panel.queue_draw();
             self.timeline.queue_draw();
         }
         let (updated, eos) = match self.preview.poll() {

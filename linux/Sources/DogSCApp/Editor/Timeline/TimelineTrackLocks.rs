@@ -3,7 +3,7 @@
 use super::*;
 
 impl Tab {
-    fn changed(self, before: &Project, after: &Project) -> bool {
+    pub(crate) fn changed(self, before: &Project, after: &Project) -> bool {
         match self {
             Self::Clip => {
                 before.segments != after.segments || before.scene.crop != after.scene.crop

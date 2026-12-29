@@ -3,6 +3,37 @@
 use super::*;
 use std::collections::HashSet;
 
+#[path = "TimelineWaveform.rs"]
+pub(super) mod waveform;
+
+// One native 2× film tile. The image cache stays below 24 MiB at 192 frames.
+const WIDTH: i32 = 236;
+const HEIGHT: i32 = 132;
+const STRIDE: i32 = WIDTH * 4;
+const FRAME_BYTES: usize = (STRIDE * HEIGHT) as usize;
+
+/// Round shared edges in backing pixels. Cropping to the source aspect keeps
+/// a portrait or ultrawide recording undistorted inside the film strip.
+pub(super) fn paint_tile(cr: &Context, image: &ImageSurface, rect: Rect, aspect: f64) {
+    let (x, y, w, h) = rect;
+    let scale = cr.target().device_scale().0.max(1.);
+    let origin = cr.user_to_device(0., 0.).0;
+    let snap = |x: f64| ((origin + x) * scale).round() / scale - origin;
+    let left = snap(x);
+    let right = snap(x + w);
+    let sw = w.max(h * aspect);
+    let sh = h.max(w / aspect);
+    let _ = cr.save();
+    cr.rectangle(left, y.floor(), right - left, (y + h).ceil() - y.floor());
+    cr.clip();
+    cr.translate(x + (w - sw) / 2., y + (h - sh) / 2.);
+    cr.scale(sw / image.width() as f64, sh / image.height() as f64);
+    let _ = cr.set_source_surface(image, 0., 0.);
+    cr.source().set_extend(cairo::Extend::Pad);
+    let _ = cr.paint();
+    let _ = cr.restore();
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     path: PathBuf,
@@ -29,8 +60,8 @@ impl Decoder {
             .ok()?;
         let caps = gst::Caps::builder("video/x-raw")
             .field("format", "BGRx")
-            .field("width", 100i32)
-            .field("height", 56i32)
+            .field("width", WIDTH)
+            .field("height", HEIGHT)
             .build();
         let sink = AppSink::builder()
             .caps(&caps)
@@ -68,11 +99,12 @@ impl Decoder {
             .sink
             .try_pull_preroll(gst::ClockTime::from_seconds(2))?;
         let bytes = sample.buffer()?.map_readable().ok()?;
-        (bytes.size() >= 100 * 56 * 4).then(|| bytes.as_slice()[..100 * 56 * 4].to_vec())
+        Some(bytes.as_slice().get(..FRAME_BYTES)?.to_vec())
     }
 }
 
-pub(super) struct Thumbnails {
+pub(crate) struct Thumbnails {
+    pub(super) waves: waveform::Waveforms,
     frames: VecDeque<(Key, Option<ImageSurface>)>,
     pending: HashSet<Key>,
     requests: mpsc::SyncSender<Key>,
@@ -80,7 +112,7 @@ pub(super) struct Thumbnails {
 }
 
 impl Thumbnails {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (requests, rx) = mpsc::sync_channel::<Key>(16);
         let (updates, results) = mpsc::channel();
         thread::spawn(move || {
@@ -96,6 +128,7 @@ impl Thumbnails {
             }
         });
         Self {
+            waves: waveform::Waveforms::new(),
             frames: VecDeque::new(),
             pending: HashSet::new(),
             requests,
@@ -103,11 +136,11 @@ impl Thumbnails {
         }
     }
 
-    pub(super) fn poll(&mut self) -> bool {
-        let mut changed = false;
+    pub(crate) fn poll(&mut self) -> bool {
+        let mut changed = self.waves.poll();
         while let Ok((key, data)) = self.results.try_recv() {
             let image = data.and_then(|bytes| {
-                ImageSurface::create_for_data(bytes, Format::Rgb24, 100, 56, 400).ok()
+                ImageSurface::create_for_data(bytes, Format::Rgb24, WIDTH, HEIGHT, STRIDE).ok()
             });
             self.pending.remove(&key);
             self.frames.push_back((key, image));

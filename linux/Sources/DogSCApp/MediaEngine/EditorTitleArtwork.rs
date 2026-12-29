@@ -113,7 +113,7 @@ pub fn decode(clip: &Value) -> Result<(Option<TitleCard>, StickerMotion)> {
     Ok((title, motion))
 }
 
-use crate::project::{Project, Sticker};
+use crate::project::{MotionTextStyle, Project, Sticker};
 use cairo::{Context, Format, ImageSurface};
 use gtk::pango;
 use std::{
@@ -242,6 +242,11 @@ impl TitleCard {
     /// Use actual glyph ink bounds so CJK fallback metrics, combining accents
     /// and italic overhangs do not shift the apparent center.
     pub fn surface(&self) -> Result<ImageSurface> {
+        self.styled_surface(&MotionTextStyle::default())
+    }
+
+    fn styled_surface(&self, style: &MotionTextStyle) -> Result<ImageSurface> {
+        style.validate()?;
         const EM: f64 = 240.;
         let card = self.clone().normalized()?;
         let (_, name, tracking) = card.face.style();
@@ -249,6 +254,16 @@ impl TitleCard {
         let cr = Context::new(&measuring).map_err(|e| e.to_string())?;
         let layout = pangocairo::functions::create_layout(&cr);
         let mut font = pango::FontDescription::from_string(name);
+        if !style.family.is_empty() {
+            font.set_family(&style.family);
+        }
+        if let Some(bold) = style.bold {
+            font.set_weight(if bold {
+                pango::Weight::Bold
+            } else {
+                pango::Weight::Normal
+            });
+        }
         font.set_absolute_size(EM * f64::from(pango::SCALE));
         layout.set_font_description(Some(&font));
         let attrs = pango::AttrList::new();
@@ -269,6 +284,12 @@ impl TitleCard {
         let image = ImageSurface::create(Format::ARgb32, width as i32, height as i32)
             .map_err(|e| e.to_string())?;
         let cr = Context::new(&image).map_err(|e| e.to_string())?;
+        if let Some(color) = &style.fill {
+            let rgb = u32::from_str_radix(&color[1..], 16).map_err(|e| e.to_string())?;
+            let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.;
+            cr.set_source_rgb(channel(16), channel(8), channel(0));
+            cr.paint().map_err(|e| e.to_string())?;
+        }
         cr.translate(width / 2., height / 2.);
         cr.scale(scale, scale);
         cr.move_to(
@@ -283,14 +304,22 @@ impl TitleCard {
         Ok(image)
     }
 
-    fn write(&self, root: &Path) -> Result<(PathBuf, f64)> {
+    fn write(&self, root: &Path, style: &MotionTextStyle) -> Result<(PathBuf, f64)> {
+        style.validate()?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let dir = root.join("assets");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         if dir.canonicalize().map_err(|e| e.to_string())? != dir {
             return Err("标题图片必须保存在工程内".into());
         }
-        let signature = format!("v1|{}|{}|{}", self.face.style().0, self.ink, self.text);
+        // Keep ordinary title paths stable. Layout, visibility and duration
+        // affect compositing only, so they never create new PNG assets.
+        let signature = if style.family.is_empty() && style.bold.is_none() && style.fill.is_none() {
+            format!("v1|{}|{}|{}", self.face.style().0, self.ink, self.text)
+        } else {
+            serde_json::to_string(&("motion-v1", self, &style.family, style.bold, &style.fill))
+                .map_err(|e| e.to_string())?
+        };
         let hash =
             glib::compute_checksum_for_data(glib::ChecksumType::Sha256, signature.as_bytes())
                 .ok_or("无法生成标题图片名")?;
@@ -308,7 +337,7 @@ impl TitleCard {
             }
             return Ok((path, f64::from(h) / f64::from(w)));
         }
-        let image = self.surface()?;
+        let image = self.styled_surface(style)?;
         let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         image.write_to_png(&mut file).map_err(|e| e.to_string())?;
         file.as_file().sync_all().map_err(|e| e.to_string())?;
@@ -333,6 +362,7 @@ impl Project {
         };
         let index = self.stickers.len();
         let mut s = Sticker {
+            html: None,
             start,
             end,
             x: (1. - width) / 2.,
@@ -360,7 +390,9 @@ impl Project {
     }
 
     fn install_title(&self, s: &mut Sticker, card: TitleCard) -> Result<()> {
-        let (image, aspect) = card.write(&self.root)?;
+        let defaults = MotionTextStyle::default();
+        let style = s.html.as_ref().map_or(&defaults, |html| &html.style);
+        let (image, aspect) = card.write(&self.root, style)?;
         let (cw, ch) = crate::scene::canvas_size(self);
         let ratio = aspect * cw / ch;
         let (cx, cy) = (s.x + s.width / 2., s.y + s.height / 2.);

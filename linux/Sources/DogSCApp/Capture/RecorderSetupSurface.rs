@@ -21,73 +21,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "RecordingCompletionWindow.rs"]
+mod completion;
+#[path = "RecorderIslandLayout.rs"]
+mod island;
+#[path = "RecorderMemo.rs"]
+mod memo;
+#[path = "RecordedTakeReview.rs"]
+mod review;
+#[path = "RecorderEditorShortcut.rs"]
+mod shortcut;
 #[path = "RecorderSurface.rs"]
 mod surface;
 use surface::{card, set_icon, tool};
 const CSS: &str = include_str!("RecorderSurface.css");
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-struct Settings {
-    #[serde(default)]
-    language: u32,
-    source_mode: u32,
-    directory: PathBuf,
-    fps: u32,
-    delay: u32,
-    cursor: bool,
-    clicks: bool,
-    minimize: bool,
-    mic: Option<String>,
-    system: Option<String>,
-    camera: Option<String>,
-}
-
-impl Settings {
-    fn path() -> PathBuf {
-        glib::user_config_dir().join("dogsc/recorder.json")
-    }
-
-    fn load() -> Self {
-        std::fs::read(Self::path())
-            .ok()
-            .and_then(|data| serde_json::from_slice::<Settings>(&data).ok())
-            .filter(|s| {
-                matches!(s.delay, 0 | 3 | 5)
-                    && matches!(s.fps, 30 | 60)
-                    && s.directory.is_absolute()
-            })
-            .unwrap_or_default()
-    }
-
-    fn save(&self) -> Result<()> {
-        let path = Self::path();
-        let dir = path.parent().unwrap();
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(&file, self).map_err(|e| e.to_string())?;
-        file.persist(path).map_err(|e| e.to_string())?;
-        Ok(())
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            directory: super::folder(),
-            language: 0,
-            source_mode: 0,
-            fps: 30,
-            delay: 3,
-            cursor: true,
-            clicks: true,
-            minimize: true,
-            mic: None,
-            system: None,
-            camera: None,
-        }
-    }
-}
+#[path = "RecorderSettings.rs"]
+mod preferences;
+use preferences::Settings;
 
 fn error(parent: &gtk::Window, message: &str) {
     let dialog = gtk::MessageDialog::new(
@@ -242,6 +193,7 @@ fn settings(window: &gtk::Window, s: &Settings) -> Option<Settings> {
     let cursor = check("记录鼠标轨迹，剪辑时可调整指针", s.cursor);
     let clicks = check("记录区域内的鼠标点击并自动运镜", s.clicks);
     let minimize = check("开始时最小化录制条（避免录入画面）", s.minimize);
+    let open_editor = check("录完直接进入剪辑台", s.open_editor);
     content.add(&gtk::Separator::new(Horizontal));
     let hints = gtk::Label::new(Some(
         "Ctrl + Alt + S   停止录制       Ctrl + Alt + M   添加标记",
@@ -259,6 +211,7 @@ fn settings(window: &gtk::Window, s: &Settings) -> Option<Settings> {
         cursor: cursor.is_active(),
         clicks: clicks.is_active(),
         minimize: minimize.is_active(),
+        open_editor: open_editor.is_active(),
         ..s.clone()
     });
     d.close();
@@ -317,6 +270,8 @@ struct Live {
 
 struct Bar {
     window: gtk::Window,
+    shortcut: shortcut::Shortcut,
+    completion: RefCell<Option<Rc<completion::Completion>>>,
     stack: gtk::Stack,
     mode: gtk::ComboBoxText,
     prefs: RefCell<Settings>,
@@ -326,6 +281,15 @@ struct Bar {
     live: gtk::Box,
     tools: gtk::Box,
     signal: gtk::Box,
+    microphone: Cell<bool>,
+    interrupted: Cell<bool>,
+    meter: Cell<f64>,
+    warning: gtk::Button,
+    warning_text: gtk::Label,
+    animating: Cell<u32>,
+    expansion: Cell<f64>,
+    note: gtk::Button,
+    memo: Rc<memo::Memo>,
     more: gtk::Button,
     grip: gtk::EventBox,
     progress: gtk::Label,
@@ -354,39 +318,12 @@ impl Bar {
         self.pause
             .set_tooltip_text(Some(if paused { "继续" } else { "暂停" }));
         self.mark.set_sensitive(!paused);
+        if paused {
+            self.monitor(&capture::RecordingHealth::default());
+        }
         self.face.queue_draw();
     }
-    fn layout_live(&self, compact: bool) {
-        let changed = self.compact.replace(compact) != compact;
-        // Keep the clock centre under the pointer across a double click.
-        let offset = changed && self.stack.visible_child_name().as_deref() == Some("live");
-        let (x, y) = self.window.position();
-        let size = |small, full| if compact { small } else { full };
-        if compact {
-            self.live.style_context().add_class("compact")
-        } else {
-            self.live.style_context().remove_class("compact")
-        }
-        self.tools.set_visible(!compact);
-        self.more.set_visible(!compact);
-        self.live.set_size_request(size(136, 272), size(40, 48));
-        self.clock_button
-            .set_size_request(size(70, 90), size(30, 36));
-        self.clock_button.set_margin_start(size(4, 8));
-        self.face.set_spacing(size(5, 9));
-        let side = size(14, 18);
-        self.face.children()[0].set_size_request(side, side);
-        self.pause.set_size_request(size(30, 36), size(30, 36));
-        let stop = self.live.children().pop().unwrap();
-        stop.set_size_request(size(28, 36), size(28, 36));
-        stop.set_margin_start(size(4, 6));
-        self.grip.set_margin_end(size(4, 6));
-        self.stack.set_visible_child_name("live");
-        self.window.resize(1, 1);
-        if offset {
-            self.window.move_(x + size(14, -14), y + size(4, -4));
-        }
-    }
+
     fn show(&self, page: &str) {
         self.grip.set_margin_end(4);
         self.stack.set_visible_child_name(page);
@@ -395,7 +332,11 @@ impl Bar {
         self.window.present();
     }
     fn edit(&self, p: Project) {
-        let editor = match editor::try_open(p) {
+        self.edit_at(p, 0.);
+    }
+    fn edit_at(&self, p: Project, position: f64) {
+        let path = p.root.clone();
+        let editor = match editor::try_open_at(p, position) {
             Ok(w) => w,
             Err(e) => {
                 self.show("setup");
@@ -404,6 +345,7 @@ impl Bar {
             }
         };
         self.window.hide();
+        self.remember(Some(path));
         let bar = self.window.clone();
         editor.connect_destroy(move |_| {
             bar.deiconify();
@@ -557,31 +499,19 @@ impl Bar {
                                 prompter,
                             });
                             b.clock.set_text("00:00");
+                            b.memo.recording(true);
                             b.set_paused(false);
                             b.mark.set_tooltip_text(Some("添加标记 · Ctrl+Alt+M"));
-                            for item in b.signal.children() {
-                                b.signal.remove(&item);
-                            }
-                            let icon = dogsc::icons::icon(
-                                if conf.mic.is_some() {
-                                    "mic"
-                                } else {
-                                    "mic-muted"
-                                },
-                                14,
-                            );
-                            icon.style_context().add_class(if conf.mic.is_some() {
-                                "accent"
-                            } else {
-                                "off"
-                            });
+                            b.microphone.set(conf.mic.is_some());
                             b.signal.set_tooltip_text(Some(if conf.mic.is_some() {
-                                "麦克风已启用"
+                                "麦克风实时音量"
                             } else {
-                                "麦克风关闭"
+                                "麦克风已关闭"
                             }));
-                            b.signal.set_center_widget(Some(&icon));
-                            b.signal.show_all();
+                            b.meter.set(0.);
+                            b.interrupted.set(false);
+                            b.signal.queue_draw();
+                            b.monitor(&capture::RecordingHealth::default());
                             b.layout_live(false);
                             b.clock.set_tooltip_text(Some(if available {
                                 "Ctrl+Alt+S 停止 · Ctrl+Alt+M 标记"
@@ -600,7 +530,7 @@ impl Bar {
         let bar = self.clone();
         let mut marks = 0;
         let mut second = None;
-        glib::timeout_add_local(Duration::from_millis(90), move || {
+        glib::timeout_add_local(Duration::from_millis(55), move || {
             let mut state = bar.active.borrow_mut();
             let Some(live) = state.as_mut() else {
                 return ControlFlow::Break;
@@ -619,6 +549,7 @@ impl Bar {
                 bar.stop();
                 return ControlFlow::Break;
             }
+            bar.monitor(&live.session.health());
             let seconds = live.session.elapsed() as u64;
             if second != Some(seconds) {
                 second = Some(seconds);
@@ -643,6 +574,7 @@ impl Bar {
             return;
         };
         self.finishing.set(true);
+        self.memo.recording(false);
         drop(live.keys);
         if let Some(p) = live.prompter {
             p.close();
@@ -666,11 +598,12 @@ impl Bar {
                 Err(_) => Err("录制进程异常结束".into()),
             };
             bar.stack.set_sensitive(true);
-            bar.finishing.set(false);
             bar.stack.set_visible_child_name("setup");
             bar.window.resize(1, 1);
+            bar.finishing.set(false);
             match result {
-                Ok(p) => bar.edit(p),
+                Ok(p) if bar.prefs.borrow().open_editor => bar.edit(p),
+                Ok(p) => completion::Completion::show(&bar, p),
                 Err(e) => {
                     bar.show("setup");
                     error(&bar.window, &e);
@@ -731,6 +664,7 @@ fn refresh_input(bar: &Bar, button: &gtk::Button, key: &str) {
 
 fn input_menu(bar: &Rc<Bar>, button: &gtk::Button, key: &'static str, title: &str) {
     let (popover, list) = surface::popover(button, title, 290);
+    bar.shortcut.attach(bar, &popover);
     button.connect_clicked(clone!(@weak bar=>move|anchor|{
         if bar.mode.active()==Some(4) && key!="mic" {
             if key=="camera" {studio::toggle_mirror()} else {studio::toggle_beauty()}
@@ -825,6 +759,8 @@ fn build() -> Rc<Bar> {
     let prefs = Settings::load();
     let bar = Rc::new(Bar {
         window: window.clone(),
+        shortcut: shortcut::Shortcut::new(&window),
+        completion: RefCell::new(None),
         stack,
         mode: combo(
             &["屏幕", "窗口", "区域", "设备", "相机"],
@@ -834,10 +770,19 @@ fn build() -> Rc<Bar> {
         live: live.clone(),
         tools: gtk::Box::new(Horizontal, 0),
         signal: gtk::Box::new(Horizontal, 0),
+        microphone: Cell::new(false),
+        interrupted: Cell::new(false),
+        meter: Cell::new(0.),
+        warning: island::warning(),
+        warning_text: gtk::Label::new(None),
+        animating: Cell::new(0),
+        expansion: Cell::new(1.),
+        note: tool("note", 16, "提词器与录制标记", 36, 36),
+        memo: memo::Memo::new(),
         face: gtk::Box::new(Horizontal, 9),
         clock_button: surface::button("收起或展开录制条", 90, 36),
         clock: gtk::Label::new(Some("00:00")),
-        mark: tool("note", 16, "添加标记 · Ctrl+Alt+M", 36, 36),
+        mark: surface::row("bookmark", "添加录制标记", "Ctrl+Alt+M"),
         pause: tool("recorder-pause", 14, "暂停", 36, 36),
         more: tool("more", 15, "更多录制选项", 32, 36),
         grip: surface::grip(&window),
@@ -849,6 +794,8 @@ fn build() -> Rc<Bar> {
         deadline: Cell::new(None),
         finishing: Cell::new(false),
     });
+    bar.memo.connect(&bar);
+    bar.shortcut.connect(&bar);
     let outer = gtk::Box::new(Horizontal, 0);
     window.add(&outer);
     outer.add(&bar.stack);
@@ -874,6 +821,7 @@ fn build() -> Rc<Bar> {
     let more = tool("more", 15, "录制设置、打开工程和导入视频", 44, 44);
     more.style_context().add_class("muted");
     let (popover, menu) = surface::popover(&more, "录制设置", 312);
+    bar.shortcut.attach(&bar, &popover);
     for (i, (symbol, name, shortcut)) in [
         ("settings", "文件与画质", "›"),
         ("folder-open", "打开工程", "Ctrl+O"),
@@ -922,6 +870,14 @@ fn build() -> Rc<Bar> {
             }
         }));
         menu.add(&b);
+        if i == 0 {
+            let memo = surface::row("note", "提词器", "");
+            memo.connect_clicked(clone!(@weak bar,@weak popover=>move|_|{
+                popover.hide();
+                bar.memo.toggle(false);
+            }));
+            menu.add(&memo);
+        }
     }
     menu.show_all();
     more.connect_clicked(move |btn| surface::popup(&popover, btn));
@@ -956,14 +912,23 @@ fn build() -> Rc<Bar> {
     bar.face.add(&bar.clock);
     bar.clock_button.add(&bar.face);
     bar.clock_button
-        .connect_clicked(clone!(@weak bar=>move|_|bar.layout_live(!bar.compact.get())));
+        .connect_clicked(clone!(@weak bar=>move|_|bar.animate(!bar.compact.get())));
     live.add(&bar.clock_button);
     bar.signal.set_size_request(28, 36);
+    bar.signal.add(&island::meter(&bar));
     bar.tools.add(&bar.signal);
-    bar.mark.connect_clicked(clone!(@weak bar=>move|_|{
-        if let Some(rec)=bar.active.borrow_mut().as_mut(){rec.session.mark();};
-    }));
-    bar.tools.add(&bar.mark);
+    bar.tools.add(&bar.warning);
+    let (quality, details) = surface::popover(&bar.warning, "录制警告", 290);
+    bar.warning_text.set_line_wrap(true);
+    bar.warning_text.set_max_width_chars(20);
+    bar.warning_text.set_xalign(0.);
+    bar.warning_text.set_margin_start(8);
+    bar.warning_text.set_margin_end(8);
+    details.add(&bar.warning_text);
+    details.show_all();
+    bar.warning
+        .connect_clicked(move |btn| surface::popup(&quality, btn));
+    bar.tools.add(&bar.note);
     live.add(&bar.tools);
     bar.pause.connect_clicked(clone!(@weak bar=>move|_|{
         let result=bar.active.borrow_mut().as_mut().map(|rec|{
@@ -978,21 +943,17 @@ fn build() -> Rc<Bar> {
     live.add(&bar.pause);
     bar.more.style_context().add_class("muted");
     let (menu_pop, menu) = surface::popover(&bar.more, "录制操作", 248);
-    let mark = surface::row("bookmark", "添加录制标记", "Ctrl+Alt+M");
     bar.mark
-        .bind_property("sensitive", &mark, "sensitive")
-        .sync_create()
-        .build();
-    mark.connect_clicked(clone!(@weak bar,@weak menu_pop=>move|_|{
-        menu_pop.hide();
-        bar.mark.emit_clicked();
-    }));
-    menu.add(&mark);
+        .connect_clicked(clone!(@weak bar,@weak menu_pop=>move|_|{
+            menu_pop.hide();
+            if let Some(rec)=bar.active.borrow_mut().as_mut(){rec.session.mark();};
+        }));
+    menu.add(&bar.mark);
     menu.add(&gtk::Separator::new(Horizontal));
     let compact = surface::row("fit", "收起录制条", "");
     compact.connect_clicked(clone!(@weak bar,@weak menu_pop=>move|_|{
         menu_pop.hide();
-        bar.layout_live(true);
+        bar.animate(true);
     }));
     let minimize = surface::row("arrow-down", "最小化录制条", "");
     minimize.connect_clicked(clone!(@weak window,@weak menu_pop=>move|_|{
@@ -1007,7 +968,7 @@ fn build() -> Rc<Bar> {
     live.add(&bar.more);
     let stop = surface::take(true, &bar);
     stop.connect_clicked(clone!(@weak bar=>move|_|bar.stop()));
-    live.add(&stop);
+    live.pack_end(&stop, false, false, 0);
 
     window.connect_key_press_event(clone!(@weak bar=> @default-return Propagation::Proceed, move|_,e|{
         if bar.stack.visible_child_name().as_deref()==Some("setup") && e.state().contains(gdk::ModifierType::CONTROL_MASK) {
@@ -1035,31 +996,6 @@ fn build() -> Rc<Bar> {
     );
     window.connect_destroy(|_| gtk::main_quit());
     bar
-}
-
-pub fn run(path: Option<PathBuf>) -> Result<()> {
-    crate::fonts::register();
-    gtk::init().map_err(|e| format!("无法连接图形桌面 · {e}"))?;
-    gstreamer::init().map_err(|e| e.to_string())?;
-    dogsc::localization::install(Settings::load().language);
-    glib::set_application_name("DogSC");
-    if let Ok(icon) = gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../Resources/AppIconMaster.png"
-    )))) {
-        gtk::Window::set_default_icon(&icon);
-    }
-    install_style()?;
-    let bar = build();
-    bar.window.show_all();
-    bar.show("setup");
-    if let Some(path) = path {
-        bar.edit(load(&path, &super::folder())?);
-    } else {
-        crate::onboarding::first_launch(&bar.window);
-    }
-    gtk::main();
-    Ok(())
 }
 
 fn install_style() -> Result<()> {
@@ -1123,6 +1059,66 @@ mod tests {
             .find(|w| w.widget_name() == "recorder-menu" && w.is_visible())
     }
 
+    // The two takes show different colours. Sample the actual composited
+    // preview to exercise X11 capture, H.264 decoding and the segment clock.
+    fn fixture() -> (gtk::Window, Rc<Cell<bool>>) {
+        let window = gtk::Window::new(gtk::WindowType::Popup);
+        window.move_(40, 50);
+        let area = gtk::DrawingArea::new();
+        area.set_size_request(320, 240);
+        let second = Rc::new(Cell::new(false));
+        let state = second.clone();
+        area.connect_draw(move |_, cr| {
+            let sky = cairo::LinearGradient::new(80., 20., 240., 220.);
+            if state.get() {
+                sky.add_color_stop_rgb(0., 0.76, 0.09, 0.17);
+                sky.add_color_stop_rgb(1., 1., 0.66, 0.23);
+            } else {
+                sky.add_color_stop_rgb(0., 0.17, 0.19, 0.62);
+                sky.add_color_stop_rgb(1., 0.2, 0.79, 0.93);
+            }
+            cr.set_source(&sky).unwrap();
+            cr.paint().unwrap();
+            cr.set_source_rgba(1., 1., 1., 0.17);
+            for i in 0..5 {
+                cr.arc(238., 182., 48. + i as f64 * 23., 0., std::f64::consts::TAU);
+                cr.stroke().unwrap();
+            }
+            cr.set_source_rgb(1., 1., 1.);
+            dogsc::icons::draw(cr, "display", 130., 90., 60.);
+            Propagation::Stop
+        });
+        window.add(&area);
+        window.show_all();
+        (window, second)
+    }
+    fn take_matches(window: &gtk::Window, red: bool) -> bool {
+        let sample = window.window().unwrap().pixbuf(110, 94, 1, 1).unwrap();
+        let channels = sample.read_pixel_bytes();
+        if red {
+            channels[0] > channels[2].saturating_add(60)
+        } else {
+            channels[2] > channels[0].saturating_add(60)
+        }
+    }
+    fn respond_to_trash(response: Response) {
+        glib::timeout_add_local_once(Duration::from_millis(100), move || {
+            if let Some(d) = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Dialog>().ok())
+                .find(|w| w.is_visible())
+            {
+                d.response(response);
+            }
+        });
+    }
+    fn editor_window() -> Option<gtk::Window> {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Window>().ok())
+            .find(|w| w.widget_name() == "dogsc-editor" && w.is_visible())
+    }
+
     #[test]
     fn area_to_editor() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1136,6 +1132,7 @@ mod tests {
                 .env("DOGSC_GUI_SANDBOX", "1")
                 .env("XDG_SESSION_TYPE", "x11")
                 .env("XDG_CONFIG_HOME", tmp.path())
+                .env("XDG_DATA_HOME", tmp.path())
                 .env("GSETTINGS_BACKEND", "memory")
                 .env("PULSE_SERVER", "unix:/nonexistent")
                 .env("GDK_SCALE", "1")
@@ -1166,6 +1163,8 @@ mod tests {
         .check()
         .unwrap();
         check_size(&bar, "setup", (358, 56));
+        assert!(bar.shortcut.window.is_visible());
+        screenshot(&bar.shortcut.window, "shortcut");
 
         let setup = bar
             .stack
@@ -1183,6 +1182,7 @@ mod tests {
             wait_for(|| Instant::now() >= ready && visible_menu().is_some());
             let menu = visible_menu().unwrap();
             screenshot(&menu, name);
+            assert!(!bar.shortcut.window.is_visible());
             assert_eq!(menu.size().0, width);
             assert!(menu.position().1 >= bar.window.position().1 + bar.window.size().1);
             // Outside click for the settings menu. Click the selected "off"
@@ -1222,6 +1222,29 @@ mod tests {
         assert!(settings(&bar.window, &bar.prefs.borrow()).is_none());
         bar.mode.set_active(Some(4));
         check_size(&bar, "camera", (358, 56));
+        // A synthetic measurement exercises both alert layouts independently
+        // from the real PulseAudio level assertion in capture::tests.
+        bar.microphone.set(true);
+        bar.layout_live(false);
+        bar.monitor(&capture::RecordingHealth {
+            microphone_level: 0.6,
+            warning: Some("画面写入出现丢帧".into()),
+            ..Default::default()
+        });
+        check_size(&bar, "warning", (324, 48));
+        assert!(bar.warning.is_visible());
+        assert!(!bar.clock_button.is_sensitive());
+        assert_eq!(bar.meter.get(), 0.6);
+        bar.monitor(&capture::RecordingHealth {
+            microphone_interrupted: true,
+            ..Default::default()
+        });
+        check_size(&bar, "interrupted", (324, 48));
+        bar.microphone.set(false);
+
+        bar.monitor(&capture::RecordingHealth::default());
+        assert!(!bar.warning.is_visible());
+        bar.show("setup");
         bar.prefs.replace(Settings {
             directory: tmp.path().into(),
             delay: 0,
@@ -1231,6 +1254,7 @@ mod tests {
         bar.prefs.borrow().save().unwrap();
         assert_eq!(Settings::load().directory, tmp.path());
         bar.mode.set_active(Some(2));
+        let (pattern, second) = fixture();
         // Drive the actual pointer on a private virtual desktop. Drag from
         // bottom-right to top-left to exercise reverse selections.
         let inputs = thread::spawn(|| {
@@ -1264,9 +1288,27 @@ mod tests {
         inputs.join().unwrap();
         watchdog.remove();
         check_size(&bar, "live", (300, 48));
+        bar.note.emit_clicked();
+        wait_for(|| bar.memo.window.is_visible());
+        bar.memo.buffer.set_text("本机提词草稿");
+        bar.memo.entry.set_text("画面切换");
+        bar.memo.entry.emit_activate();
+        assert_eq!(bar.active.borrow().as_ref().unwrap().session.marks(), 1);
+        assert!(bar.memo.status.text().contains("画面切换"));
+        assert_eq!(bar.memo.clock.text(), bar.clock.text());
+        let ready = Instant::now() + Duration::from_millis(380);
+        wait_for(|| Instant::now() >= ready);
+        screenshot(&bar.memo.window, "memo");
+        bar.note.emit_clicked();
+        assert!(!bar.memo.window.is_visible());
+        let draft =
+            std::fs::read_to_string(glib::user_config_dir().join("dogsc/memo.json")).unwrap();
+        assert!(draft.contains("本机提词草稿") && !draft.contains("画面切换"));
         bar.mark.emit_clicked();
         bar.pause.emit_clicked();
         assert!(bar.active.borrow().as_ref().unwrap().session.paused());
+        second.set(true);
+        pattern.queue_draw();
         check_size(&bar, "paused", (300, 48));
         let (x, y) = bar.window.position();
         bar.clock_button.emit_clicked();
@@ -1275,16 +1317,34 @@ mod tests {
         bar.clock_button.emit_clicked();
         check_size(&bar, "expanded", (300, 48));
         assert_eq!(bar.window.position(), (x, y));
+
         bar.pause.emit_clicked();
+        let resumed = bar.active.borrow().as_ref().unwrap().session.elapsed();
         wait_for(|| {
             bar.active
                 .borrow()
                 .as_ref()
-                .is_some_and(|r| r.session.elapsed() > 1.55)
+                .is_some_and(|r| r.session.elapsed() > resumed + 0.5)
         });
         bar.stop();
         wait_for(|| !bar.finishing.get());
+        pattern.close();
         assert!(!bar.window.is_visible());
+        let completed = bar.completion.borrow().as_ref().unwrap().clone();
+        wait_for(|| {
+            completed.review.ready.get()
+                && completed.window.position() == (980, 416)
+                && take_matches(&completed.window, false)
+        });
+        screenshot(&completed.window, "complete");
+        assert_eq!(completed.window.size(), (358, 324));
+        completed.review.play.emit_clicked();
+        wait_for(|| completed.review.position.get() > 0.2 && take_matches(&completed.window, true));
+        completed.review.play.emit_clicked();
+        screenshot(&completed.window, "review");
+        completed.review.go(0.4, false);
+        wait_for(|| completed.review.ready.get() && take_matches(&completed.window, false));
+        completed.edit.emit_clicked();
         let path = tmp
             .path()
             .read_dir()
@@ -1295,15 +1355,62 @@ mod tests {
             .path();
         let p = Project::load(&path).unwrap();
         assert_eq!(p.segments.len(), 2);
-        assert_eq!(p.markers.len(), 1);
+        assert_eq!(p.markers.len(), 2);
+        assert_eq!(p.markers[0].name, "画面切换");
+        let journal = std::fs::read_to_string(path.join("recovery/recording.json")).unwrap();
+        assert!(journal.contains("画面切换") && !journal.contains("本机提词草稿"));
         assert_eq!((p.sources[0].width, p.sources[0].height), (320, 240));
-        let editor = gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk::Window>().ok())
-            .find(|w| w.widget_name() == "dogsc-editor")
-            .unwrap();
+        let editor = editor_window().unwrap();
         editor.close();
         wait_for(|| bar.window.is_visible());
+        wait_for(|| bar.shortcut.window.is_visible());
+        screenshot(&bar.shortcut.window, "resume");
+        assert_eq!(Settings::load().recent_project.as_ref(), Some(&path));
+
+        // A cancelled discard and an undone discard must both leave a
+        // playable project. Reopening it via the shortcut uses persisted data.
+        let fail_safe = glib::timeout_add_local_once(Duration::from_secs(18), || {
+            eprintln!("Timed out waiting for the review controls");
+            std::process::exit(1);
+        });
+        completion::Completion::show(&bar, p.clone());
+        let card = bar.completion.borrow().as_ref().unwrap().clone();
+        wait_for(|| card.review.ready.get());
+        respond_to_trash(Response::Cancel);
+        card.trash.emit_clicked();
+        assert!(card.review.view.is_mapped());
+        respond_to_trash(Response::Ok);
+        card.trash.emit_clicked();
+        wait_for(|| card.undo.is_mapped() && card.window.size().0 == 288);
+        screenshot(&card.window, "undo");
+        card.undo.emit_clicked();
+        wait_for(|| card.review.ready.get() && take_matches(&card.window, false));
+        card.save.emit_clicked();
+        fail_safe.remove();
+        wait_for(|| bar.shortcut.window.is_visible());
+        assert!(path.is_dir());
+        bar.shortcut.button.emit_clicked();
+        wait_for(|| editor_window().is_some());
+        editor_window().unwrap().close();
+        wait_for(|| bar.window.is_visible());
+        // 再录一段 asks for a fresh selection. Cancel before a new take begins.
+        completion::Completion::show(&bar, p);
+        let repeat = bar.completion.borrow().as_ref().unwrap().clone();
+        let watchdog =
+            glib::timeout_add_local_once(Duration::from_secs(10), || std::process::exit(1));
+        glib::timeout_add_local_once(Duration::from_millis(600), move || {
+            for event in [xproto::KEY_PRESS_EVENT, xproto::KEY_RELEASE_EVENT] {
+                conn.xtest_fake_input(event, 9, 0, 0, 0, 0, 0)
+                    .unwrap()
+                    .check()
+                    .unwrap();
+            }
+        });
+        repeat.again.emit_clicked();
+        wait_for(|| bar.window.is_visible());
+        watchdog.remove();
+        assert!(bar.active.borrow().is_none());
+        assert_eq!(Project::load(&path).unwrap().segments.len(), 2);
         bar.window.hide();
     }
 }

@@ -80,8 +80,71 @@ pub struct Mask {
     pub spotlight: bool,
 }
 
+/// Information needed to edit and reset an imported, declarative title.
+/// Store only the source name and values, never executable HTML.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MotionTitle {
+    pub name: String,
+    pub original: crate::title::TitleCard,
+    pub duration: f64,
+    pub width: f64,
+    #[serde(default)]
+    pub style: Box<MotionTextStyle>,
+}
+
+/// Editable overrides for one declarative text element. The original title
+/// remains untouched so reset, project reload and undo use the same defaults.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MotionTextStyle {
+    pub family: String,
+    pub bold: Option<bool>,
+    pub fill: Option<String>,
+    pub scale: f64,
+    pub hidden_opacity: Option<f64>,
+}
+
+impl Default for MotionTextStyle {
+    fn default() -> Self {
+        Self {
+            family: String::new(),
+            bold: None,
+            fill: None,
+            scale: 1.,
+            hidden_opacity: None,
+        }
+    }
+}
+
+impl MotionTextStyle {
+    pub fn validate(&self) -> Result<()> {
+        if self.family.len() > 256
+            || self.family.chars().any(char::is_control)
+            || !(0.5..=2.5).contains(&self.scale)
+            || self
+                .hidden_opacity
+                .is_some_and(|v| !(0.0..=1.).contains(&v))
+            || self.fill.as_ref().is_some_and(|c| {
+                c.len() != 7
+                    || !c.starts_with('#')
+                    || !c.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err("动效文字样式无效".into());
+        }
+        Ok(())
+    }
+}
+
+impl Sticker {
+    pub fn is_html_motion(&self) -> bool {
+        self.html.is_some()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sticker {
+    pub html: Option<MotionTitle>,
     pub title: Option<crate::title::TitleCard>,
     pub motion: crate::title::StickerMotion,
     pub start: f64,

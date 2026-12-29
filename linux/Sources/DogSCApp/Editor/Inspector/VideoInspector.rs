@@ -135,14 +135,14 @@ impl Decoder {
 }
 
 #[derive(Default)]
-pub(super) struct Layers(HashMap<usize, (PathBuf, Option<Decoder>)>);
+pub(crate) struct Layers(HashMap<usize, (PathBuf, Option<Decoder>)>);
 
 fn active(v: &VideoClip, time: f64) -> bool {
     v.opacity > 0. && time >= v.start && time < v.end
 }
 
 impl Layers {
-    fn sync(&mut self, p: &Project, time: f64, play: bool, rate: f64) -> Result<bool> {
+    pub(crate) fn sync(&mut self, p: &Project, time: f64, play: bool, rate: f64) -> Result<bool> {
         self.0.retain(|&i, (path, _)| {
             p.video_clips
                 .get(i)
@@ -176,7 +176,7 @@ impl Layers {
         Ok(changed)
     }
 
-    pub(super) fn paint(&self, cr: &Context, p: &Project, time: f64, (x, y, w, h): Rect) {
+    pub(crate) fn paint(&self, cr: &Context, p: &Project, time: f64, (x, y, w, h): Rect) {
         for (i, v) in p
             .video_clips
             .iter()

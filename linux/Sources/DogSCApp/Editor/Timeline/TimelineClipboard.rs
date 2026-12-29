@@ -4,7 +4,7 @@ use super::*;
 use crate::project::AudioClip;
 
 #[derive(Clone)]
-pub(super) enum Selection {
+pub(crate) enum Selection {
     Clip(Box<Project>),
     Subtitle(Cue),
     Mask(Mask),
@@ -16,7 +16,26 @@ pub(super) enum Selection {
 }
 
 impl Selection {
-    fn insert(self, p: &mut Project, at: f64) -> Result<(Tab, usize)> {
+    pub(crate) fn capture(p: &Project, active: Tab, selected: Option<usize>, main: usize) -> Self {
+        if let Some(i) = selected {
+            let overlay = match active {
+                Tab::Subtitle => p.cues.get(i).cloned().map(Self::Subtitle),
+                Tab::Zoom => p.zooms.get(i).cloned().map(Self::Zoom),
+                Tab::Motion => p.screen_motions.get(i).cloned().map(Self::Motion),
+                Tab::Mask => p.masks.get(i).cloned().map(Self::Mask),
+                Tab::Sticker => p.stickers.get(i).cloned().map(Self::Sticker),
+                Tab::Video => p.video_clips.get(i).cloned().map(Self::Video),
+                Tab::Sound => p.audio_clips.get(i).cloned().map(Self::Audio),
+                _ => None,
+            };
+            if let Some(item) = overlay {
+                return item;
+            }
+        }
+        Self::Clip(Box::new(timeline::primary_editing::selection(p, main)))
+    }
+
+    pub(crate) fn insert(self, p: &mut Project, at: f64) -> Result<(Tab, usize)> {
         let duration = p.duration();
         if at >= duration {
             return Err("播放头已在片尾，请先移到要粘贴的位置。".into());
@@ -67,17 +86,7 @@ impl Selection {
 
 impl Editor {
     pub(super) fn copy(&mut self) {
-        let p = &self.project;
-        let selection = match (self.active, self.selected) {
-            (Tab::Subtitle, Some(i)) => Selection::Subtitle(p.cues[i].clone()),
-            (Tab::Zoom, Some(i)) => Selection::Zoom(p.zooms[i].clone()),
-            (Tab::Motion, Some(i)) => Selection::Motion(p.screen_motions[i].clone()),
-            (Tab::Mask, Some(i)) => Selection::Mask(p.masks[i].clone()),
-            (Tab::Sticker, Some(i)) => Selection::Sticker(p.stickers[i].clone()),
-            (Tab::Video, Some(i)) => Selection::Video(p.video_clips[i].clone()),
-            (Tab::Sound, Some(i)) => Selection::Audio(p.audio_clips[i].clone()),
-            _ => Selection::Clip(Box::new(self.current_segment())),
-        };
+        let selection = Selection::capture(&self.project, self.active, self.selected, self.index());
         if matches!(selection, Selection::Clip(_)) {
             self.note("已复制片段及关联轨道 · Ctrl+V 粘贴到当前片段后");
         } else {
@@ -91,7 +100,7 @@ impl Editor {
             self.note("请先用 Ctrl+C 复制片段。");
             return;
         };
-        let Selection::Clip(mut copied) = selection else {
+        let Selection::Clip(copied) = selection else {
             let mut p = self.project.as_ref().clone();
             let at = self.position;
             match selection.insert(&mut p, at).and_then(|result| {
@@ -109,67 +118,72 @@ impl Editor {
         };
         let i = self.index();
         let dest = self.clip_start() + self.project.segments[i].length();
-        self.edit(dest + 1e-8, |p| {
-            let offset = p.duration();
-            let mut clip = copied.segments.remove(0);
-            let source = &copied.sources[clip.source];
-            // The user can undo an import between copy and paste.
-            clip.source = match p.sources.iter().position(|s| s.video == source.video) {
-                Some(i) => i,
-                None => {
-                    p.sources.push(source.clone());
-                    p.sources.len() - 1
-                }
-            };
-            p.segments.push(clip);
-            for mut c in copied.cues {
-                c.start += offset;
-                c.end += offset;
-                p.cues.push(c);
-            }
-            for mut z in copied.zooms {
-                z.start += offset;
-                z.end += offset;
-                p.zooms.push(z);
-            }
-            for mut m in copied.masks {
-                m.start += offset;
-                m.end += offset;
-                p.masks.push(m);
-            }
-            for mut s in copied.stickers {
-                s.start += offset;
-                s.end += offset;
-                p.stickers.push(s);
-            }
-            for mut v in copied.video_clips {
-                v.start += offset;
-                v.end += offset;
-                p.video_clips.push(v);
-            }
-            for mut shot in copied.screen_motions {
-                shot.start += offset;
-                shot.end += offset;
-                p.screen_motions.push(shot);
-            }
-            for mut a in copied.audio_clips {
-                a.start += offset;
-                a.end += offset;
-                p.audio_clips.push(a);
-            }
-            for mut m in copied.markers {
-                m.time += offset;
-                p.markers.push(m);
-            }
-            p.move_segment(p.segments.len() - 1, i + 1)
-        });
+        self.edit(dest + 1e-8, |p| insert_clip(p, *copied, i));
     }
+}
+
+pub(crate) fn insert_clip(p: &mut Project, mut copied: Project, i: usize) -> Result<()> {
+    if copied.segments.len() != 1 || i >= p.segments.len() {
+        return Err("目标片段已变化，请重新选择。".into());
+    }
+    let offset = p.duration();
+    let mut clip = copied.segments.remove(0);
+    let source = &copied.sources[clip.source];
+    // The user can undo an import between copy and paste.
+    clip.source = match p.sources.iter().position(|s| s.video == source.video) {
+        Some(i) => i,
+        None => {
+            p.sources.push(source.clone());
+            p.sources.len() - 1
+        }
+    };
+    p.segments.push(clip);
+    for mut c in copied.cues {
+        c.start += offset;
+        c.end += offset;
+        p.cues.push(c);
+    }
+    for mut z in copied.zooms {
+        z.start += offset;
+        z.end += offset;
+        p.zooms.push(z);
+    }
+    for mut m in copied.masks {
+        m.start += offset;
+        m.end += offset;
+        p.masks.push(m);
+    }
+    for mut s in copied.stickers {
+        s.start += offset;
+        s.end += offset;
+        p.stickers.push(s);
+    }
+    for mut v in copied.video_clips {
+        v.start += offset;
+        v.end += offset;
+        p.video_clips.push(v);
+    }
+    for mut shot in copied.screen_motions {
+        shot.start += offset;
+        shot.end += offset;
+        p.screen_motions.push(shot);
+    }
+    for mut a in copied.audio_clips {
+        a.start += offset;
+        a.end += offset;
+        p.audio_clips.push(a);
+    }
+    for mut m in copied.markers {
+        m.time += offset;
+        p.markers.push(m);
+    }
+    p.move_segment(p.segments.len() - 1, i + 1)
 }
 
 // Copy only portable properties. In particular, replacing a segment or
 // assigning an entire overlay here would replace the target's media too.
 impl Selection {
-    fn transfer(&self, p: &mut Project, tab: Tab, i: usize) -> Result<()> {
+    pub(crate) fn transfer(&self, p: &mut Project, tab: Tab, i: usize) -> Result<()> {
         const MISSING: &str = "目标片段已变化，请重新选择。";
         match (self, tab) {
             (Self::Clip(source), Tab::Clip) => {

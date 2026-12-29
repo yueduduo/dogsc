@@ -1,0 +1,83 @@
+#dogsc-editor .motion-inspector { font-size: 9.5px; font-weight: 500; }
+#dogsc-editor .motion-inspector .motion-filename {
+  margin-top: 7px; min-height: 13px; font-size: 9px; color: @dog_mark;
+}
+#dogsc-editor .motion-inspector button.cue-disclosure {
+  margin: 19px 0 6px; min-height: 20px; font-size: 9.75px;
+}
+#dogsc-editor .motion-inspector separator { margin-top: 7px; }
+#dogsc-editor .motion-inspector .motion-anchor { color: @dog_mark; }
+#dogsc-editor .motion-inspector .motion-coordinate {
+  background: alpha(@dog_ink, 0.04); border-radius: 6px;
+  font-size: 9.5px; color: @dog_mark; padding-left: 7px;
+}
+#dogsc-editor .motion-inspector .motion-coordinate entry {
+  background: transparent; padding: 0 7px 0 0; min-height: 22px;
+  font-size: 9.5px; font-family: "DejaVu Sans Mono", monospace; color: @dog_muted;
+}
+#dogsc-editor .motion-inspector button.motion-link {
+  color: @dog_muted; background: transparent; padding: 0; margin: -3px 0 -2px;
+  font-size: 9.75px; min-height: 15px;
+}
+#dogsc-editor .motion-inspector button.motion-link:hover { color: @dog_blue; }
+#dogsc-editor .motion-inspector .motion-text {
+  font-size: 9px; font-weight: 600; color: @dog_muted;
+}
+#dogsc-editor .motion-inspector .motion-text entry {
+  font-size: 9px; font-weight: 500; padding: 0 6px;
+}
+#dogsc-editor .motion-inspector button.motion-add {
+  padding: 0 6px; font-size: 9px; font-weight: 600; color: @dog_muted;
+}
+#dogsc-editor .motion-inspector .motion-color {
+  background: @dog_well; border-radius: 6px; padding: 0 3px;
+}
+#dogsc-editor .motion-inspector .motion-color button,
+#dogsc-editor .motion-inspector .motion-color entry {
+  padding: 0 2px; background: transparent; color: @dog_ink;
+  min-height: 21px; font-size: 9.5px; font-weight: 600;
+}
+#dogsc-editor .motion-inspector .motion-color entry { padding: 0; }
+#dogsc-editor .motion-inspector .motion-color colorswatch,
+#dogsc-editor #stage #motion-toolbar colorswatch {
+  border: none; padding: 0; margin: 0; border-radius: 3px;
+  min-width: 11px; min-height: 11px;
+}
+#dogsc-editor .motion-inspector button.motion-bold,
+#dogsc-editor .motion-inspector button.motion-font,
+#dogsc-editor #stage #motion-toolbar button {
+  background: transparent; padding: 0; color: @dog_muted; border-radius: 5px;
+  font-size: 9px; font-weight: 600; min-width: 22px; min-height: 21px;
+}
+#dogsc-editor .motion-inspector button.motion-font,
+#dogsc-editor #stage #motion-toolbar button.motion-font { padding: 0 6px; min-width: 0; }
+#dogsc-editor #stage #motion-toolbar {
+  background: @dog_sheet; border-radius: 8px; padding: 2px 3px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+}
+#dogsc-editor #stage #motion-toolbar button:hover,
+#dogsc-editor #stage #motion-toolbar button:checked,
+#dogsc-editor .motion-inspector button.motion-bold:checked,
+#dogsc-editor .motion-inspector button.motion-font:hover {
+  background: alpha(@dog_ink, 0.075); color: @dog_ink;
+}
+#dogsc-editor .motion-inspector button.remove-cue { margin-top: 8px; font-size: 10px; }
+#dogsc-editor.dark .motion-inspector .motion-color,
+#dogsc-editor.dark .motion-inspector .motion-coordinate,
+#dogsc-editor.dark #stage #motion-toolbar { background: #222; }
+#dogsc-editor.dark .motion-inspector .motion-color button,
+#dogsc-editor.dark .motion-inspector .motion-color entry,
+#dogsc-editor.dark .motion-inspector .motion-coordinate entry,
+#dogsc-editor.dark .motion-inspector button.motion-bold,
+#dogsc-editor.dark .motion-inspector button.motion-font,
+#dogsc-editor.dark #stage #motion-toolbar button,
+#dogsc-editor.dark .motion-inspector button.motion-link { color: #e6ecf1; background: transparent; }
+#dogsc-editor.dark .motion-inspector button.motion-add,
+#dogsc-editor.dark .motion-inspector .motion-anchor,
+#dogsc-editor.dark .motion-inspector .motion-filename,
+#dogsc-editor.dark .motion-inspector .motion-text,
+#dogsc-editor.dark .motion-inspector .motion-coordinate { color: #aab2bd; }
+#dogsc-editor.dark #stage #motion-toolbar button:checked,
+#dogsc-editor.dark #stage #motion-toolbar button:hover,
+#dogsc-editor.dark .motion-inspector button.motion-bold:checked,
+#dogsc-editor.dark .motion-inspector button.motion-font:hover { color: white; background: #41444c; }

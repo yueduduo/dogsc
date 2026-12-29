@@ -1,0 +1,18 @@
+#dogsc-editor .asset-shelf button { padding: 0 3px; font-size: 10px; min-height: 19px; min-width: 12px; border-radius: 5px; }
+#dogsc-editor .asset-shelf button.asset-filter, #dogsc-editor .asset-shelf button.asset-tool,
+#dogsc-editor .asset-shelf button.asset-preview { background:transparent; padding:0; }
+#dogsc-editor .asset-shelf button.asset-preview { border-radius: 7px; }
+#dogsc-editor .asset-shelf button.asset-tool { min-width: 17px; color:@dog_muted; }
+#dogsc-editor .asset-shelf button.asset-active {
+    background:white; font-weight:600; color:@dog_ink; box-shadow:0 1px 3px alpha(black,0.12);
+}
+#dogsc-editor .asset-shelf .segmented { padding: 1px; }
+#dogsc-editor .asset-shelf button:hover { background:@dog_well; }
+#dogsc-editor .asset-shelf button.selected,#dogsc-editor .asset-shelf button.asset-import {
+    background:@dog_wash; color:@dog_blue; font-weight:600;
+}
+#dogsc-editor .asset-shelf button.asset-import { padding:0 6px; min-height:21px; }
+#dogsc-editor .asset-shelf .asset-name { color:@dog_body; font-size:10px; font-weight:500; }
+#dogsc-editor.dark .asset-shelf button.asset-tool,#dogsc-editor.dark .asset-shelf .asset-name { color:#c8cfd7; }
+#dogsc-editor.dark .asset-shelf button.asset-active { background:#4c5159; color:white; }
+#dogsc-editor.dark .asset-shelf button.selected,#dogsc-editor.dark .asset-shelf button.asset-import { color:#86bcff; background:rgba(70,135,220,0.2); }

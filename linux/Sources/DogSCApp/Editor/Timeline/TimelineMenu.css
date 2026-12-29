@@ -1,0 +1,89 @@
+/* GTK menus live in their own windows. Follow the editor that opened each
+   popup, including submenus, independently of the system GTK preference. */
+#dogsc-timeline-menu, #dogsc-timeline-preview {
+  background: @dog_sheet;
+  color: @dog_ink;
+  font: 11px "Alibaba PuHuiTi 3.0", "Noto Sans CJK SC", sans-serif;
+  text-shadow: none;
+}
+#dogsc-timeline-menu {
+  padding: 4px;
+  border: 1px solid @dog_rule;
+  border-radius: 10px;
+  box-shadow: none;
+}
+#dogsc-timeline-menu menuitem {
+  padding: 1px 8px;
+  margin: 0;
+  min-height: 18px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: @dog_ink;
+  box-shadow: none;
+  text-shadow: none;
+}
+#dogsc-timeline-menu menuitem label, #dogsc-timeline-menu menuitem arrow {
+  color: inherit;
+  text-shadow: none;
+  opacity: 1;
+}
+#dogsc-timeline-menu menuitem label.dim-label { color: @dog_muted; }
+#dogsc-timeline-menu separator {
+  min-height: 1px;
+  margin: 3px 8px;
+  background: @dog_rule;
+  border: 0;
+}
+#dogsc-timeline-menu menuitem:disabled, #dogsc-timeline-menu menuitem:disabled label {
+  color: #898e97;
+}
+#dogsc-timeline-menu menuitem check, #dogsc-timeline-menu menuitem radio {
+  min-width: 12px;
+  min-height: 12px;
+  background: transparent;
+  border: 1px solid @dog_mark;
+  border-radius: 4px;
+  box-shadow: none;
+  color: @dog_ink;
+}
+#dogsc-timeline-menu menuitem check:checked, #dogsc-timeline-preview progress {
+  background: @dog_blue; border-color: @dog_blue; color: white;
+}
+#dogsc-timeline-preview button, #dogsc-timeline-preview trough {
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  text-shadow: none;
+  color: @dog_body;
+  background: #ededee;
+}
+#dogsc-timeline-preview button:hover { background: @dog_wash; color: @dog_blue; }
+#dogsc-timeline-preview progressbar text { color: @dog_body; }
+#dogsc-timeline-menu.dark, #dogsc-timeline-preview.dark {
+  background: #222; color: #f4f6f9; border-color: rgba(244,246,249,0.16);
+}
+#dogsc-timeline-menu.dark menuitem { color: #f4f6f9; }
+#dogsc-timeline-menu.dark menuitem label.dim-label { color: #cfd4db; }
+#dogsc-timeline-menu.dark menuitem:disabled, #dogsc-timeline-menu.dark menuitem:disabled label {
+  color: #9297a1;
+}
+#dogsc-timeline-menu.dark separator { background: rgba(244,246,249,0.14); }
+#dogsc-timeline-menu.dark menuitem check { border-color: #aab2bd; }
+#dogsc-timeline-menu.dark menuitem check:checked, #dogsc-timeline-preview.dark progress {
+  background: #88c3ff; color: #09182f; border-color: #88c3ff;
+}
+#dogsc-timeline-preview.dark progressbar text { color: #f4f6f9; }
+#dogsc-timeline-preview.dark button, #dogsc-timeline-preview.dark trough {
+  color: #f4f6f9; background: #3b3b3b;
+}
+#dogsc-timeline-preview.dark button:hover { background: #233143; color: #88c3ff; }
+#dogsc-timeline-menu menuitem:hover, #dogsc-timeline-menu.dark menuitem:hover {
+  color: white; background: @dog_blue;
+}
+#dogsc-timeline-menu menuitem:hover label, #dogsc-timeline-menu.dark menuitem:hover label {
+  color: white;
+}
+#dogsc-timeline-menu menuitem:hover check, #dogsc-timeline-menu.dark menuitem:hover check {
+  border-color: white;
+}

@@ -3,14 +3,14 @@
 use super::*;
 use crate::title::{Curve, Face, Preset, StickerMotion, TitleCard};
 
-const FACES: &[(Face, &str)] = &[
+pub(super) const FACES: &[(Face, &str)] = &[
     (Face::Bold, "醒目"),
     (Face::Spaced, "疏排"),
     (Face::Chapter, "章节"),
     (Face::Serif, "衬线"),
 ];
 
-const PRESETS: &[(Preset, &str)] = &[
+pub(super) const PRESETS: &[(Preset, &str)] = &[
     (Preset::None, "无"),
     (Preset::Fade, "淡化"),
     (Preset::Pop, "弹出"),
@@ -24,7 +24,7 @@ const PRESETS: &[(Preset, &str)] = &[
     (Preset::SlideBottomRight, "右下"),
 ];
 
-const CURVES: &[(Curve, &str)] = &[
+pub(super) const CURVES: &[(Curve, &str)] = &[
     (Curve::Swift, "迅捷"),
     (Curve::Gentle, "轻柔"),
     (Curve::Smooth, "平滑"),
@@ -151,11 +151,12 @@ impl Editor {
     }
 
     fn title_dialog(&mut self, selected: Option<usize>) {
-        self.title_with_initial(selected, None);
+        self.title_with_initial(selected, None, None);
     }
 
     pub(super) fn import_title_dialog(
         &mut self,
+        name: String,
         card: TitleCard,
         motion: StickerMotion,
         duration: f64,
@@ -165,7 +166,16 @@ impl Editor {
             return;
         }
         match card.normalized() {
-            Ok(card) => self.title_with_initial(None, Some((card, motion, duration))),
+            Ok(card) => {
+                let original = crate::project::MotionTitle {
+                    style: Default::default(),
+                    name,
+                    original: card.clone(),
+                    duration,
+                    width: 0.43,
+                };
+                self.title_with_initial(None, Some((card, motion, duration)), Some(original));
+            }
             Err(error) => self.note(&error),
         }
     }
@@ -174,6 +184,7 @@ impl Editor {
         &mut self,
         selected: Option<usize>,
         imported: Option<(TitleCard, StickerMotion, f64)>,
+        template: Option<crate::project::MotionTitle>,
     ) {
         if self.locked_tracks.contains(&Tab::Sticker) {
             self.note("贴图轨已锁定，请先解锁再编辑标题和动画。");
@@ -274,6 +285,10 @@ impl Editor {
                     (None, Some(c)) => {
                         let i = draft.add_title(c.read(), at)?;
                         draft.stickers[i].end = end;
+                        if let Some(mut info) = template.clone() {
+                            info.width = draft.stickers[i].width;
+                            draft.stickers[i].html = Some(info);
+                        }
                         i
                     }
                     _ => return Err("缺少标题内容".into()),

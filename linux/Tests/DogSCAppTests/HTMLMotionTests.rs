@@ -126,7 +126,12 @@ fn native_title_dialog_revises_import_and_keeps_deterministic_motion() {
             entry.set_text("第二幕");
             dialog.response(response);
         });
-        editor.import_title_dialog(proposed.card, proposed.motion, proposed.duration);
+        editor.import_title_dialog(
+            "标题.html".into(),
+            proposed.card,
+            proposed.motion,
+            proposed.duration,
+        );
         if response == Response::Cancel {
             assert!(editor.project.stickers.is_empty());
         }

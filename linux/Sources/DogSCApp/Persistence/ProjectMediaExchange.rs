@@ -54,6 +54,7 @@ impl Project {
         let height = (width * aspect).min(1.);
         let image = Self::copy_media(&self.root, path)?;
         self.stickers.push(Sticker {
+            html: None,
             title: None,
             motion: Default::default(),
             start,

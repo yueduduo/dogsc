@@ -99,15 +99,3 @@ pub fn show(parent: &gtk::Window) {
     }
     tour.close();
 }
-
-pub fn first_launch(parent: &gtk::Window) {
-    let folder = glib::user_config_dir().join("dogsc");
-    let marker = folder.join("intro-v1");
-    if marker.exists() {
-        return;
-    }
-    show(parent);
-    if std::fs::create_dir_all(&folder).is_ok() {
-        let _ = std::fs::File::create_new(marker);
-    }
-}

@@ -1450,6 +1450,7 @@ mod tests {
             24
         ];
         let sticker = Sticker {
+            html: None,
             title: None,
             start: 0.2,
             end: 2.2,
@@ -1527,6 +1528,7 @@ mod tests {
             15
         ];
         let base = Sticker {
+            html: None,
             title: None,
             motion: Default::default(),
             start: 0.2,

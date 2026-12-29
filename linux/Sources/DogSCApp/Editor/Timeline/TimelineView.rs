@@ -1,23 +1,125 @@
 //! A normalized viewport keeps horizontal scrolling independent of project duration.
 use super::*;
+#[path = "TimelinePreview.rs"]
+pub(crate) mod prerender;
+#[path = "TimelinePrimaryEditing.rs"]
+pub(crate) mod primary_editing;
 
-const LEFT: f64 = 89.;
-const RULER_HEIGHT: f64 = 25.;
-pub(super) const ROWS: [(Tab, f64, &str); 8] = [
-    (Tab::Subtitle, 33., "字幕"),
-    (Tab::Clip, 73., "画面"),
-    (Tab::Zoom, 31., "运镜"),
-    (Tab::Motion, 31., "3D"),
-    (Tab::Mask, 31., "遮罩"),
+// EditorTimelineLabelMetrics, at the same 0.75 scale as the editor chrome.
+pub(crate) const UNIT: f64 = 0.75;
+pub(crate) const INSET: f64 = 12. * UNIT;
+const ICON: f64 = 15. * UNIT;
+pub(crate) const ACTION: f64 = 20. * UNIT;
+const LEFT: f64 = 106. * UNIT + INSET;
+pub(crate) const EYE: f64 = LEFT - INSET - 5. * UNIT - ACTION / 2.;
+pub(crate) const LOCK: f64 = EYE - ACTION;
+pub(crate) const RULER_HEIGHT: f64 = 25.5;
+pub(crate) const MAIN_HEIGHT: f64 = 73.;
+const ACCENT: u32 = 0x155fc3;
+pub(crate) const ROWS: [(Tab, f64, &str); 8] = [
+    (Tab::Subtitle, 32., "字幕"),
+    (Tab::Clip, MAIN_HEIGHT, "画面"),
+    (Tab::Zoom, 29., "运镜"),
+    (Tab::Motion, 28.5, "3D"),
+    (Tab::Mask, 28.5, "遮罩"),
     (Tab::Sticker, 31., "贴图"),
     (Tab::Video, 31., "叠加"),
     (Tab::Sound, 31., "配乐"),
 ];
 
 #[derive(Clone, Copy)]
-pub(super) struct View {
-    start: f64,
-    span: f64,
+pub(crate) struct Lane {
+    pub(crate) tab: Tab,
+    pub(crate) top: f64,
+    pub(crate) height: f64,
+    pub(crate) name: &'static str,
+    pub(crate) icon: &'static str,
+}
+
+impl Lane {
+    fn middle(self) -> f64 {
+        self.top + self.height / 2.
+    }
+
+    pub(crate) fn contains(self, y: f64) -> bool {
+        (self.top..self.top + self.height).contains(&y)
+    }
+}
+
+pub(crate) fn sticker_kind(stickers: &[Sticker]) -> (&'static str, &'static str) {
+    if !stickers.is_empty() && stickers.iter().all(Sticker::is_html_motion) {
+        ("动效", "timeline-spark")
+    } else if !stickers.is_empty()
+        && stickers
+            .iter()
+            .all(|s| s.title.is_some() && !s.is_html_motion())
+    {
+        ("标题", "timeline-title")
+    } else {
+        ("贴图", "timeline-picture")
+    }
+}
+
+fn sticker_label(sticker: &Sticker, index: usize) -> String {
+    if let Some(html) = &sticker.html {
+        return Path::new(&html.name)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&html.name)
+            .to_owned();
+    }
+    if let Some(card) = &sticker.title {
+        return card.text.clone();
+    }
+    format!("{} {}", crate::localization::text("贴图"), index + 1)
+}
+
+pub(crate) fn lanes(project: &Project, active: Tab, hidden: &[Tab]) -> Vec<Lane> {
+    let sticker = sticker_kind(&project.stickers);
+    let animations = sticker.1 == "timeline-spark";
+    let mut rows = ROWS;
+    if animations {
+        // The Mac animation lane sits above the main recording.
+        rows.sort_by_key(|(tab, _, _)| !matches!(tab, Tab::Subtitle | Tab::Sticker));
+    }
+    let mut top = RULER_HEIGHT;
+    rows.into_iter()
+        .filter_map(|(tab, height, name)| {
+            let (icon, populated) = match tab {
+                Tab::Clip => ("timeline-picture-track", true),
+                Tab::Subtitle => ("timeline-caption", !animations || !project.cues.is_empty()),
+                Tab::Zoom => ("timeline-zoom", true),
+                Tab::Motion => ("timeline-cube", !project.screen_motions.is_empty()),
+                Tab::Mask => ("timeline-focus", !project.masks.is_empty()),
+                Tab::Video => ("timeline-layers", !project.video_clips.is_empty()),
+                Tab::Sound => ("timeline-music", !project.audio_clips.is_empty()),
+                Tab::Sticker => (sticker.1, !project.stickers.is_empty()),
+                Tab::Style => return None,
+            };
+            if hidden.contains(&tab) || !(populated || active == tab) {
+                return None;
+            }
+            let name = if tab == Tab::Sticker { sticker.0 } else { name };
+            let lane = Lane {
+                tab,
+                top,
+                height,
+                name,
+                icon,
+            };
+            top += height;
+            Some(lane)
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct View {
+    pub(crate) start: f64,
+    pub(crate) span: f64,
+    pub(crate) collapsed: bool,
+    pub(crate) folded_motion: bool,
+    heights: [f64; ROWS.len()],
 }
 
 impl Default for View {
@@ -25,47 +127,107 @@ impl Default for View {
         Self {
             start: 0.,
             span: 1.,
+            collapsed: false,
+            folded_motion: false,
+            heights: ROWS.map(|row| row.1),
         }
     }
 }
 impl View {
-    fn zoom(&mut self, level: f64, focus: f64) {
+    pub(crate) fn left(self) -> f64 {
+        if self.collapsed {
+            52. * UNIT + INSET
+        } else {
+            LEFT
+        }
+    }
+
+    pub(crate) fn zoom(&mut self, level: f64, focus: f64) {
         let anchor = ((focus - self.start) / self.span).clamp(0., 1.);
         self.span = 2f64.powf(-level.clamp(0., 7.));
         self.start = (focus - self.span * anchor).clamp(0., 1. - self.span);
     }
 
-    fn time(self, x: f64, width: f64, duration: f64) -> f64 {
-        (self.start + (x - LEFT) / width * self.span).clamp(0., 1.) * duration
+    pub(crate) fn time(self, x: f64, width: f64, duration: f64) -> f64 {
+        (self.start + (x - self.left()) / width * self.span).clamp(0., 1.) * duration
+    }
+
+    pub(crate) fn pointer_time(self, p: &Project, x: f64, width: f64, snap: bool) -> f64 {
+        let at = self.time(x, width, p.duration());
+        if !snap {
+            return at;
+        }
+        let (index, _) = p.locate(at);
+        let clip = &p.segments[index];
+        let fps = p.sources[clip.source].fps * clip.speed;
+        let start: f64 = p.segments[..index].iter().map(|s| s.length()).sum();
+        start + (((at - start) * fps).round() / fps).min(clip.length())
+    }
+
+    pub(crate) fn layout(self, p: &Project, active: Tab, hidden: &[Tab]) -> Vec<Lane> {
+        let mut rows = lanes(p, active, hidden);
+        let mut top = RULER_HEIGHT;
+        for row in &mut rows {
+            row.top = top;
+            row.height = if self.folded_motion && row.icon == "timeline-spark" {
+                22. * UNIT
+            } else {
+                self.height(row.tab)
+            };
+            top += row.height;
+        }
+        rows
+    }
+
+    pub(crate) fn height(self, tab: Tab) -> f64 {
+        ROWS.iter()
+            .position(|r| r.0 == tab)
+            .map_or(0., |i| self.heights[i])
+    }
+
+    pub(crate) fn set_height(&mut self, tab: Tab, wanted: Option<f64>) {
+        if let Some(i) = ROWS.iter().position(|r| r.0 == tab) {
+            let (min, max) = if tab == Tab::Clip {
+                (34., 320.)
+            } else {
+                (24., 150.)
+            };
+            self.heights[i] = wanted.unwrap_or(ROWS[i].1).clamp(min, max);
+        }
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Action {
+pub(crate) enum Action {
     In,
     Out,
+    Speed(f64),
     Move,
     Reorder,
     Marker,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Drag {
-    index: usize,
-    tab: Tab,
-    action: Action,
-    start: f64,
-    end: f64,
-    press_time: f64,
-    delta: f64,
+pub(crate) struct Drag {
+    pub(crate) index: usize,
+    pub(crate) tab: Tab,
+    pub(crate) action: Action,
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+    pub(crate) press_time: f64,
+    pub(crate) delta: f64,
 }
 
 impl Drag {
-    fn range(self, duration: f64) -> (f64, f64) {
+    pub(crate) fn range(self, duration: f64) -> (f64, f64) {
         let (a, b) = (self.start, self.end);
         let min = (b - a).min(0.02);
         let trim_only = matches!(self.tab, Tab::Clip | Tab::Sound | Tab::Video);
         match self.action {
+            Action::Speed(source_duration) => (
+                a,
+                a + (b - a + self.delta).clamp(source_duration / 100., source_duration),
+            ),
             Action::In => (
                 (a + self.delta).clamp(if trim_only { a } else { 0. }, (b - min).max(a)),
                 b,
@@ -88,7 +250,7 @@ impl Drag {
         }
     }
 
-    fn apply(self, p: &mut Project) -> Result<(f64, Option<usize>)> {
+    pub(crate) fn apply(self, p: &mut Project) -> Result<(f64, Option<usize>)> {
         let (a, b) = self.range(p.duration());
         let i = self.index;
         if self.action == Action::Marker {
@@ -98,6 +260,10 @@ impl Drag {
         }
         match self.tab {
             Tab::Clip => {
+                if let Action::Speed(duration) = self.action {
+                    p.speed(i, (duration / (b - a)).clamp(1., 100.))?;
+                    return Ok((a + 1e-8, None));
+                }
                 if self.action == Action::Reorder {
                     let to = p.locate(a).0;
                     p.move_segment(i, to)?;
@@ -155,7 +321,7 @@ impl Drag {
     }
 }
 
-fn at_time(p: &Project, tab: Tab, time: f64) -> Option<(usize, f64, f64)> {
+pub(crate) fn at_time(p: &Project, tab: Tab, time: f64) -> Option<(usize, f64, f64)> {
     macro_rules! hit {
         ($items:expr) => {
             $items
@@ -183,25 +349,292 @@ fn at_time(p: &Project, tab: Tab, time: f64) -> Option<(usize, f64, f64)> {
     }
 }
 
+/// Text is positioned by its middle, independently of the font's ascender.
+fn label(cr: &Context, value: &str, points: f64, strong: bool) -> pango::Layout {
+    let layout = pangocairo::functions::create_layout(cr);
+    let mut font = pango::FontDescription::from_string("Alibaba PuHuiTi 3.0, Noto Sans CJK SC");
+    font.set_absolute_size(points * UNIT * pango::SCALE as f64);
+    font.set_weight(if strong {
+        pango::Weight::Semibold
+    } else {
+        pango::Weight::Medium
+    });
+    layout.set_font_description(Some(&font));
+    layout.set_single_paragraph_mode(true);
+    layout.set_text(value);
+    layout
+}
+
+fn paint_label(cr: &Context, layout: &pango::Layout, x: f64, mid: f64, width: f64, color: u32) {
+    if width < 4. {
+        return;
+    }
+    layout.set_width((width * pango::SCALE as f64) as i32);
+    layout.set_ellipsize(pango::EllipsizeMode::End);
+    let (ink, _) = layout.pixel_extents();
+    rgb(cr, color);
+    cr.move_to(x, mid - ink.y() as f64 - ink.height() as f64 * 0.5);
+    pangocairo::functions::show_layout(cr, layout);
+}
+
+fn glyph(cr: &Context, name: &str, cx: f64, cy: f64, size: f64, color: u32) {
+    rgb(cr, color);
+    crate::icons::draw(cr, name, cx - size / 2., cy - size / 2., size);
+}
+
+fn duration_badge(seconds: f64) -> String {
+    if seconds < 10. {
+        format!("{seconds:.1}s")
+    } else if seconds < 60. {
+        format!("{}s", seconds.round() as u64)
+    } else {
+        let total = seconds.round() as u64;
+        format!("{}:{:02}", total / 60, total % 60)
+    }
+}
+
+/// Keep the magnification label in the visible part of a long clip.
+/// Geometry follows TimelineZoomDiagram in Mac editor points.
+fn zoom_diagram(
+    cr: &Context,
+    zooms: &[Zoom],
+    index: usize,
+    (left, y, width, h): Rect,
+    selected: bool,
+    ink: u32,
+) {
+    let z = &zooms[index];
+    let show_label = width > 42. * UNIT;
+    let show_icon = width > 68. * UNIT;
+    let inset = if selected {
+        11.
+    } else if show_icon {
+        9.
+    } else {
+        5.
+    } * UNIT;
+    let label_width = (width - 2. * inset).clamp(0., 57. * UNIT);
+    let mid = y + h * 0.5;
+    if show_label {
+        let mut start = left + inset;
+        if show_icon {
+            glyph(cr, "timeline-zoom", start + 6. * UNIT, mid, 12. * UNIT, ink);
+            start += 16. * UNIT;
+        }
+        let value = format!("{:.2}", z.scale);
+        let compact = value.trim_end_matches('0').trim_end_matches('.');
+        let name = label(cr, &format!("{compact}×"), 11.5, true);
+        paint_label(
+            cr,
+            &name,
+            start,
+            mid,
+            label_width - (start - left - inset),
+            ink,
+        );
+    }
+    let begin = if show_label {
+        inset + label_width + 8. * UNIT
+    } else {
+        (5. * UNIT).min(width * 0.18)
+    };
+    let span = (width - begin - if show_label { 12. * UNIT } else { begin }).min(316. * UNIT);
+    if span < (if show_label { 24. } else { 5. }) * UNIT {
+        return;
+    }
+    let (enter, exit) = crate::motion::transitions(zooms, index);
+    let leave = if exit > 0. {
+        (23. * UNIT).min(span * 0.32)
+    } else {
+        0.
+    };
+    let ramp = ((span - leave) * enter / (z.end - z.start))
+        .max((span * 0.28).min(16. * UNIT))
+        .min(span - leave);
+    let (low, high) = (y + h * 0.69, y + h * 0.31);
+    let (start, end) = (left + begin, left + begin + span);
+    let _ = cr.save();
+    cr.set_line_width(1.25 * UNIT);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.move_to(start, low);
+    cr.curve_to(
+        start + 0.6 * ramp,
+        low,
+        start + 0.4 * ramp,
+        high,
+        start + ramp,
+        high,
+    );
+    cr.line_to(end - leave, high);
+    if leave > 0. {
+        cr.curve_to(end - 0.4 * leave, high, end - 0.6 * leave, low, end, low);
+    }
+    cr.set_source_rgba(
+        ((ink >> 16) & 255) as f64 / 255.,
+        ((ink >> 8) & 255) as f64 / 255.,
+        (ink & 255) as f64 / 255.,
+        if selected { 0.88 } else { 0.55 },
+    );
+    let _ = cr.stroke();
+    let _ = cr.restore();
+}
+
+fn film_badges(cr: &Context, start: f64, end: f64, index: usize, duration: f64) {
+    let available = end - start;
+    if available < 58. * UNIT {
+        return;
+    }
+    let height = 18. * UNIT;
+    let inset = 6. * UNIT;
+    let padding = 5. * UNIT;
+    let badge = |layout: &pango::Layout, x: f64, width: f64, pad: f64| {
+        rounded(cr, (x, inset, width, height), 5. * UNIT);
+        cr.set_source_rgba(0., 0., 0., 0.55);
+        let _ = cr.fill();
+        paint_label(
+            cr,
+            layout,
+            x + pad,
+            inset + height / 2.,
+            width - 2. * pad,
+            0xffffff,
+        );
+    };
+    let time = label(cr, &duration_badge(duration), 11., true);
+    let w = time.pixel_size().0 as f64 + 2. * padding;
+    badge(&time, end - inset - w, w, padding);
+    if available >= 116. * UNIT {
+        let name = crate::localization::text(&format!("第 {} 段", index + 1));
+        let title = label(cr, &name, 11., true);
+        let room = available - inset - (64. * UNIT).max(w + 2. * inset);
+        badge(
+            &title,
+            start + inset,
+            (title.pixel_size().0 as f64 + 2. * inset).min(room),
+            inset,
+        );
+    }
+}
+
+// Choose two adjacent 1/2/5 scales and blend their ticks, as in
+// EditorTimelineRulerPresentation. Only the more opaque layer owns text.
+fn ruler_levels(scale: f64) -> [(f64, f64); 2] {
+    let target = (128. * UNIT / scale).max(0.0001);
+    let order = 10f64.powf(target.log10().floor());
+    let (coarse, fine) = match target / order {
+        v if v <= 1. => (1., 0.5),
+        v if v <= 2. => (2., 1.),
+        v if v <= 5. => (5., 2.),
+        _ => (10., 5.),
+    };
+    let (coarse, fine) = (coarse * order, fine * order);
+    let blend = ((coarse / target).ln() / (coarse / fine).ln()).clamp(0., 1.);
+    [(coarse, 1. - blend), (fine, blend)]
+}
+
+fn ruler_stamp(t: f64) -> String {
+    clock(t).trim_end_matches(".00").to_owned()
+}
+
+fn draw_ruler(cr: &Context, width: f64, ratio: f64, offset: f64, duration: f64, muted: u32) {
+    let levels = ruler_levels(ratio);
+    let primary = usize::from(levels[1].1 > levels[0].1);
+    let end = duration * ratio - offset;
+    for (i, (step, opacity)) in levels.into_iter().enumerate() {
+        if opacity < 0.001 {
+            continue;
+        }
+        let pitch = step * 0.5 * ratio;
+        let first = (offset / pitch).floor() as usize;
+        let last = ((offset + width) / pitch + 1e-8).floor() as usize;
+        for j in first..=last {
+            let major = j % 2 == 0;
+            let x = j as f64 * pitch - offset;
+            let h = if major { 8. } else { 4. } * UNIT;
+            cr.rectangle(x, RULER_HEIGHT - 2. * UNIT - h, UNIT, h);
+            cr.set_source_rgba(0.5, 0.52, 0.58, opacity * if major { 0.52 } else { 0.36 });
+            let _ = cr.fill();
+            if major && i == primary {
+                let stamp = label(cr, &ruler_stamp(j as f64 * step * 0.5), 10.5, true);
+                let clearance = 11. * UNIT;
+                let right = end - clearance - stamp.pixel_size().0 as f64;
+                let x = (x + clearance).min(right).max(-offset);
+                paint_label(cr, &stamp, x, RULER_HEIGHT * 0.5 + 0.75, 90. * UNIT, muted);
+            }
+        }
+    }
+}
+
+fn playhead_line(cr: &Context, x: f64, top: f64, bottom: f64) {
+    cr.rectangle(x - 1.2, top, 2.4, bottom - top);
+    cr.set_source_rgba(1., 1., 1., 0.6);
+    let _ = cr.fill();
+    fill(cr, (x - 0.55, top, 1.1, bottom - top), 0x0954b8, 0.);
+}
+
+pub(crate) fn playhead(cr: &Context, x: f64, bottom: f64) {
+    playhead_line(cr, x, 21. * UNIT, bottom);
+    // EditorPlaybackSurface's 14 × 19 point knob has a flipped y-axis in Cairo.
+    let _ = cr.save();
+    cr.translate(x - 7. * UNIT, RULER_HEIGHT - 6.);
+    cr.scale(UNIT, -UNIT);
+    cr.move_to(6.1, 0.5);
+    cr.curve_to(6.7, -0.13, 7.3, -0.13, 7.9, 0.5);
+    cr.line_to(13., 5.25);
+    cr.curve_to(13.67, 5.88, 14., 6.8, 14., 8.);
+    cr.line_to(14., 15.);
+    cr.curve_to(14., 17.67, 12.67, 19., 10., 19.);
+    cr.line_to(4., 19.);
+    cr.curve_to(1.33, 19., 0., 17.67, 0., 15.);
+    cr.line_to(0., 8.);
+    cr.curve_to(0., 6.8, 0.33, 5.88, 1., 5.25);
+    cr.close_path();
+    rgb(cr, 0x0954b8);
+    let _ = cr.fill_preserve();
+    cr.set_line_width(UNIT);
+    rgb(cr, 0xffffff);
+    let _ = cr.stroke();
+    fill(cr, (4.5, 9.5, 5., 5.), 0xffffff, 2.5);
+    let _ = cr.restore();
+}
+
+fn grips(cr: &Context, x: f64, size: f64, mid: f64, height: f64, film: bool) {
+    let w = 7. * UNIT;
+    let outside = size < 36. * UNIT;
+    let h = if outside {
+        height * 0.75
+    } else {
+        height - 5. * UNIT
+    }
+    .min(30. * UNIT);
+    let length = (h * 0.44).min(13. * UNIT);
+    let inset = (if outside { -w } else { w }) / 2.;
+    for cx in [x + inset, x + size - inset] {
+        if film || outside {
+            rounded(cr, (cx - w / 2., mid - h / 2., w, h), w / 2.);
+            rgb(cr, ACCENT);
+            let _ = cr.fill_preserve();
+            cr.set_line_width(0.8 * UNIT);
+            rgb(cr, 0xffffff);
+            let _ = cr.stroke();
+        }
+        fill(
+            cr,
+            (cx - 0.6, mid - length / 2., 1.2, length),
+            0xffffff,
+            0.6,
+        );
+    }
+}
+
 impl Editor {
     fn ruler_width(&self) -> f64 {
-        (self.timeline.allocated_width() as f64 - LEFT - 8.).max(1.)
+        (self.timeline.allocated_width() as f64 - self.view.left() - INSET).max(1.)
     }
     fn pointer_time(&self, x: f64) -> f64 {
-        let at = self
-            .view
-            .time(x, self.ruler_width(), self.project.duration());
-        if !self.snap {
-            return at;
-        }
-        let (index, _) = self.project.locate(at);
-        let clip = &self.project.segments[index];
-        let fps = self.project.sources[clip.source].fps * clip.speed;
-        let start: f64 = self.project.segments[..index]
-            .iter()
-            .map(|s| s.length())
-            .sum();
-        start + (((at - start) * fps).round() / fps).min(clip.length())
+        self.view
+            .pointer_time(&self.project, x, self.ruler_width(), self.snap)
     }
     fn scale(&self) -> f64 {
         self.ruler_width() / self.project.duration() / self.view.span
@@ -225,50 +658,24 @@ impl Editor {
         self.timeline.queue_draw();
     }
 
-    fn track_visible(&self, tab: Tab) -> bool {
-        if self.hidden_tracks.contains(&tab) {
-            return false;
-        }
-        if self.active == tab {
-            return true;
-        }
-        match tab {
-            Tab::Clip | Tab::Subtitle | Tab::Zoom => true,
-            Tab::Motion => !self.project.screen_motions.is_empty(),
-            Tab::Sticker => !self.project.stickers.is_empty(),
-            Tab::Sound => !self.project.audio_clips.is_empty(),
-            Tab::Video => !self.project.video_clips.is_empty(),
-            Tab::Mask => !self.project.masks.is_empty(),
-            Tab::Style => false,
-        }
-    }
-
-    fn layout(&self) -> Vec<(Tab, f64, &'static str)> {
-        let mut y = RULER_HEIGHT;
-        ROWS.into_iter()
-            .filter(|r| self.track_visible(r.0))
-            .map(|(tab, height, name)| {
-                let row = (tab, y, name);
-                y += height;
-                row
-            })
-            .collect()
+    fn layout(&self) -> Vec<Lane> {
+        self.view
+            .layout(&self.project, self.active, &self.hidden_tracks)
     }
 
     pub(super) fn size_tracks(&self) {
-        let h = ROWS
-            .iter()
-            .filter(|r| self.track_visible(r.0))
-            .map(|r| r.1)
-            .sum::<f64>();
-        self.timeline
-            .set_size_request(-1, (RULER_HEIGHT + h) as i32);
+        let height = self
+            .layout()
+            .last()
+            .map_or(RULER_HEIGHT, |row| row.top + row.height);
+        self.timeline.set_size_request(-1, height.ceil() as i32);
         self.timeline.queue_draw();
     }
 
     pub(super) fn reset_tracks(&mut self) {
         self.hidden_tracks.clear();
         self.show_thumbnails = true;
+        self.view.folded_motion = false;
         self.size_tracks();
         self.show_track(Tab::Clip);
     }
@@ -289,12 +696,12 @@ impl Editor {
             self.hidden_tracks.retain(|hidden| *hidden != tab);
             self.size_tracks();
         }
-        if let Some((_, y, _)) = self.layout().iter().find(|r| r.0 == tab) {
+        if let Some(row) = self.layout().iter().find(|r| r.tab == tab) {
             let scroll = self.tracks.vadjustment();
             if tab == Tab::Subtitle || tab == Tab::Clip {
                 scroll.set_value(0.);
             } else {
-                scroll.clamp_page(*y, *y + 31.);
+                scroll.clamp_page(row.top, row.top + row.height);
             }
         }
     }
@@ -367,7 +774,7 @@ impl Editor {
             } else {
                 let x = ev.position().0;
                 apply(&weak, |e| {
-                    e.skim((x >= LEFT && e.timeline_tool == 0).then(|| e.pointer_time(x)))
+                    e.skim((x >= e.view.left() && e.timeline_tool == 0).then(|| e.pointer_time(x)))
                 });
             }
             Propagation::Stop
@@ -427,34 +834,101 @@ impl Editor {
         });
     }
 
+    fn timeline_dark(&self) -> bool {
+        self.window
+            .upgrade()
+            .is_some_and(|w| w.style_context().has_class("dark"))
+    }
+
+    fn timeline_menu(&self) -> gtk::Menu {
+        let menu = gtk::Menu::new();
+        menu.set_widget_name("dogsc-timeline-menu");
+        if self.timeline_dark() {
+            menu.style_context().add_class("dark");
+        }
+        menu
+    }
+
+    fn track_menu(&self, event: &gdk::EventButton) {
+        let menu = self.timeline_menu();
+        for row in lanes(&self.project, self.active, &[]) {
+            let tab = row.tab;
+            let name = if tab == Tab::Clip {
+                "画面缩略图"
+            } else {
+                row.name
+            };
+            let item = gtk::CheckMenuItem::with_label(&crate::localization::text(name));
+            item.set_active(if tab == Tab::Clip {
+                self.show_thumbnails
+            } else {
+                !self.hidden_tracks.contains(&tab)
+            });
+            let weak = self.handle.clone();
+            item.connect_toggled(move |item| {
+                apply(&weak, |editor| {
+                    if tab == Tab::Clip || !item.is_active() {
+                        editor.hide_track(tab);
+                    } else {
+                        editor.show_track(tab);
+                    }
+                })
+            });
+            menu.append(&item);
+        }
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let all = gtk::MenuItem::with_label(&crate::localization::text("全部显示"));
+        let weak = self.handle.clone();
+        all.connect_activate(move |_| apply(&weak, Self::reset_tracks));
+        menu.append(&all);
+        menu.show_all();
+        menu.popup_at_pointer(Some(event));
+    }
+
     fn timeline_press(&mut self, event: &gdk::EventButton) {
         self.skim(None);
         self.timeline_drag = None;
         let (x, y) = event.position();
         let row = self
             .layout()
-            .iter()
-            .rev()
-            .find(|(_, top, _)| y >= *top)
-            .map(|r| r.0);
-        if x < LEFT {
-            if x >= 61. && event.button() == 1 {
-                if let Some(tab) = row {
-                    self.hide_track(tab);
-                } else {
-                    self.reset_tracks();
-                    self.note("已显示全部轨道");
-                }
-            } else if x >= 45. && event.button() == 1 {
-                if let Some(tab) = row {
+            .into_iter()
+            .find(|row| row.contains(y))
+            .map(|r| r.tab);
+        if x < self.view.left() {
+            if event.button() != 1 {
+                return;
+            }
+            let on_lock = !self.view.collapsed && (x - LOCK).abs() <= ACTION / 2.;
+            let on_eye = !self.view.collapsed && (x - EYE).abs() <= ACTION / 2.;
+            if let Some(tab) = row {
+                if on_lock {
                     self.toggle_lock(tab);
+                } else if on_eye {
+                    self.hide_track(tab);
+                } else if tab == Tab::Sticker
+                    && x <= INSET
+                    && !self.view.collapsed
+                    && sticker_kind(&self.project.stickers).1 == "timeline-spark"
+                {
+                    self.view.folded_motion = !self.view.folded_motion;
+                    self.size_tracks();
                 } else {
+                    self.tab(tab, None);
+                }
+            } else if y < RULER_HEIGHT {
+                if on_lock && !self.locked_tracks.is_empty() {
                     self.locked_tracks.clear();
                     self.timeline.queue_draw();
                     self.note("已解锁全部轨道");
+                } else if on_eye && (!self.hidden_tracks.is_empty() || !self.show_thumbnails) {
+                    self.reset_tracks();
+                    self.note("已显示全部轨道");
+                } else if self.view.collapsed || on_eye {
+                    self.view.collapsed = !self.view.collapsed;
+                    self.timeline.queue_draw();
+                } else {
+                    self.track_menu(event);
                 }
-            } else if let Some(tab) = row {
-                self.tab(tab, None);
             }
             return;
         }
@@ -464,7 +938,19 @@ impl Editor {
         }
         let mut time = self.pointer_time(x);
         let scale = self.scale();
-        if row.is_none() {
+        if event.button() == 3
+            && row == Some(Tab::Clip)
+            && x <= self.view.left() + self.ruler_width()
+        {
+            self.pause();
+            let at = self
+                .view
+                .time(x, self.ruler_width(), self.project.duration());
+            let index = self.project.locate(at).0;
+            self.primary_menu(index).popup_at_pointer(Some(event));
+            return;
+        }
+        if y < RULER_HEIGHT {
             if let Some((i, m)) = self
                 .project
                 .markers
@@ -503,7 +989,8 @@ impl Editor {
             return;
         }
         let Some(tab) = row else {
-            if event.event_type() == gdk::EventType::DoubleButtonPress
+            if y < RULER_HEIGHT
+                && event.event_type() == gdk::EventType::DoubleButtonPress
                 && self.timeline_drag.is_none()
             {
                 self.mark();
@@ -518,6 +1005,11 @@ impl Editor {
         let edge = (7. / scale).min((end - start) / 3.);
         let action = if time - start < edge {
             Action::In
+        } else if tab == Tab::Clip
+            && end - time < edge
+            && event.state().contains(gdk::ModifierType::CONTROL_MASK)
+        {
+            Action::Speed(self.project.segments[index].duration)
         } else if end - time < edge {
             Action::Out
         } else if tab != Tab::Clip {
@@ -549,7 +1041,7 @@ impl Editor {
         if self.timeline_tool != 0 {
             return;
         }
-        let t = self.pointer_time(x);
+        let t = self.drag_time(x);
         if let Some(drag) = &mut self.timeline_drag {
             drag.delta = t - drag.press_time;
             let (a, b) = drag.range(self.project.duration());
@@ -565,12 +1057,24 @@ impl Editor {
         }
     }
 
+    fn drag_time(&self, x: f64) -> f64 {
+        if self
+            .timeline_drag
+            .is_some_and(|d| matches!(d.action, Action::Speed(_)))
+        {
+            self.view.start * self.project.duration() + (x - self.view.left()) / self.scale()
+        } else {
+            self.pointer_time(x)
+        }
+    }
+
     fn timeline_release(&mut self, x: f64) {
         self.timeline_pan = None;
+        let at = self.drag_time(x);
         let Some(mut drag) = self.timeline_drag.take() else {
             return;
         };
-        drag.delta = self.pointer_time(x) - drag.press_time;
+        drag.delta = at - drag.press_time;
         self.timeline.queue_draw();
         if drag.delta.abs() * self.scale() < 3. {
             return;
@@ -593,7 +1097,7 @@ impl Editor {
     }
 
     fn move_overview(&mut self, x: f64) {
-        let center = ((x - LEFT) / self.ruler_width()).clamp(0., 1.);
+        let center = ((x - self.view.left()) / self.ruler_width()).clamp(0., 1.);
         if self.view.span >= 1. {
             self.seek(center * self.project.duration(), false);
         } else {
@@ -604,191 +1108,345 @@ impl Editor {
     }
 
     fn draw_overview(&self, cr: &Context) {
-        let width = self.ruler_width();
-        let h = self.overview.allocated_height() as f64;
-        let ratio = width / self.project.duration();
-        text(
+        TimelinePaint::from_editor(self, &self.project).draw_overview(
             cr,
-            &crate::localization::text("全览"),
-            10.,
-            (h - 13.) / 2.,
-            64.,
-            0x68707c,
+            self.overview.allocated_height() as f64,
+            true,
         );
-        let y = (h - 11.) / 2.;
-        fill(cr, (LEFT, y, width, 11.), 0xe5e6e8, 3.);
-        let mut x = LEFT;
-        for clip in &self.project.segments {
-            let px = clip.length() * ratio;
-            fill(cr, (x + 1., y + 5., (px - 2.).max(0.), 2.), 0xa6aaae, 1.);
-            x += px;
-        }
-        for cue in &self.project.cues {
-            fill(
-                cr,
-                (
-                    LEFT + cue.start * ratio,
-                    y + 2.,
-                    (cue.end - cue.start) * ratio,
-                    1.4,
-                ),
-                0xb7b9bd,
-                1.,
-            );
-        }
-        let play = LEFT + self.position * ratio;
-        fill(cr, (play - 0.6, 0., 1.2, y + 12.), 0x1562be, 0.);
-        rounded(
-            cr,
-            (
-                LEFT + self.view.start * width,
-                y,
-                self.view.span * width,
-                11.,
-            ),
-            3.,
-        );
-        rgb(cr, 0x9b9fa5);
-        cr.set_line_width(0.9);
-        let _ = cr.stroke();
     }
 
     fn draw_timeline(&mut self, cr: &Context) {
         self.overview.queue_draw();
-        let p = &self.project;
-        let width = self.ruler_width();
-        let ratio = self.scale();
-        let offset = self.view.start * p.duration() * ratio;
-        let dark = self
-            .window
-            .upgrade()
-            .is_some_and(|w| w.style_context().has_class("dark"));
-        let (base, ink, line, chip) = if dark {
-            (0x242630, 0xe9ebee, 0x3e4350, 0x454856)
+        let project = self.project.clone();
+        let scene = TimelinePaint::from_editor(self, &project);
+        // Paint from the immutable project snapshot, keeping the tile cache mutable.
+        scene.draw(cr, &mut self.thumbnails, true);
+    }
+}
+
+/// The same geometry drives the GPUI and GTK event handlers. No window or
+/// widget is needed to render a frame, so hit testing works at any DPI.
+pub(crate) struct TimelinePaint<'a> {
+    pub(crate) project: &'a Project,
+    pub(crate) active: Tab,
+    pub(crate) selected: Option<usize>,
+    pub(crate) position: f64,
+    pub(crate) skim_time: Option<f64>,
+    pub(crate) view: View,
+    pub(crate) timeline_drag: Option<Drag>,
+    pub(crate) hidden_tracks: Vec<Tab>,
+    pub(crate) locked_tracks: Vec<Tab>,
+    pub(crate) show_thumbnails: bool,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) scroll_y: f64,
+    pub(crate) background: u32,
+    pub(crate) dark: bool,
+}
+
+impl<'a> TimelinePaint<'a> {
+    fn from_editor(e: &Editor, project: &'a Project) -> Self {
+        Self {
+            project,
+            active: e.active,
+            selected: e.selected,
+            position: e.position,
+            skim_time: e.skim_time,
+            view: e.view,
+            timeline_drag: e.timeline_drag,
+            hidden_tracks: e.hidden_tracks.clone(),
+            locked_tracks: e.locked_tracks.clone(),
+            show_thumbnails: e.show_thumbnails,
+            width: e.ruler_width(),
+            height: e.timeline.allocated_height() as f64,
+            scroll_y: 0.,
+            background: if e.timeline_dark() {
+                0x171717
+            } else {
+                0xfcfcfc
+            },
+            dark: e.timeline_dark(),
+        }
+    }
+
+    pub(crate) fn draw_overview(&self, cr: &Context, h: f64, include_playhead: bool) {
+        let width = self.width;
+        let left = self.view.left();
+        let ratio = width / self.project.duration();
+        let dark = self.dark;
+        let (ink, base, accent) = if dark {
+            (0xabb1bf, 0x41434c, 0x9aa4b2)
         } else {
-            (0xfbfbfc, 0x414b5b, 0xe5e7eb, 0xe9ebee)
+            (0x868d98, 0xeeeeef, 0xa9abaf)
         };
-        rgb(cr, base);
+        let name = label(cr, &crate::localization::text("全览"), 10.5, true);
+        paint_label(cr, &name, INSET, h * 0.5, left - 2. * INSET, ink);
+        let band = 15. * UNIT;
+        let y = (h - band) / 2.;
+        fill(cr, (left, y, width, band), base, 3.);
+        let mark = |a: f64, b: f64, dy: f64, height: f64| {
+            fill(
+                cr,
+                (
+                    left + a * ratio + 0.6,
+                    y + dy,
+                    ((b - a) * ratio - 1.2).max(0.5),
+                    height,
+                ),
+                accent,
+                0.45,
+            );
+        };
+        let mut at = 0.;
+        for clip in &self.project.segments {
+            mark(at, at + clip.length(), 4., 2.8);
+            at += clip.length();
+        }
+        for cue in &self.project.cues {
+            mark(cue.start, cue.end, 0.75, 1.);
+        }
+        for s in &self.project.stickers {
+            mark(s.start, s.end, 0.75, 1.);
+        }
+        for z in &self.project.zooms {
+            mark(z.start, z.end, 8.5, 1.);
+        }
+        rounded(
+            cr,
+            (
+                left + self.view.start * width,
+                y,
+                self.view.span * width,
+                band,
+            ),
+            3.,
+        );
+        rgb(cr, ink);
+        cr.set_line_width(UNIT);
+        let _ = cr.stroke();
+        if include_playhead {
+            playhead_line(cr, left + self.position * ratio, 0., y + band + 2.);
+        }
+    }
+
+    pub(crate) fn draw(
+        &self,
+        cr: &Context,
+        thumbnails: &mut thumbnails::Thumbnails,
+        include_playhead: bool,
+    ) {
+        let p = self.project;
+        let left = self.view.left();
+        let width = self.width;
+        let ratio = width / p.duration() / self.view.span;
+        let offset = self.view.start * p.duration() * ratio;
+        let dark = self.dark;
+        let (ink, muted, faint, line, chip, track) = if dark {
+            (0xf4f6f9, 0xcfd4db, 0xaab2bd, 0x393b40, 0x32353b, 0x2b2d32)
+        } else {
+            (0x191e27, 0x596273, 0x79818e, 0xedeef0, 0xededee, 0xf5f5f6)
+        };
+        rgb(cr, self.background);
         let _ = cr.paint();
         let translate = crate::localization::text;
-        let rows = self.layout();
-        let height = self.timeline.allocated_height() as f64;
-        let glyph = |name: &str, x: f64, y: f64, color: u32| {
-            rgb(cr, color);
-            crate::icons::draw(cr, name, x, y, 11.);
-        };
-        glyph("layers", 9., 7., ink);
-        text(cr, &translate("轨道"), 24., 6., 29., ink);
-        if self.locked_tracks.is_empty() {
-            glyph("chevron-left", 61., 7., ink);
+        let mut rows = self.view.layout(p, self.active, &self.hidden_tracks);
+        for row in &mut rows {
+            row.top -= self.scroll_y;
+        }
+        let height = self.height;
+        let middle = RULER_HEIGHT * 0.5 + 1.;
+        let icon_x = INSET + ICON * 0.5 + 0.125;
+        if self.view.collapsed {
+            glyph(cr, "timeline-right", 26. * UNIT, middle, 14. * UNIT, muted);
         } else {
-            glyph("lock", 48., 7., 0x155fc3);
-        }
-        if !self.hidden_tracks.is_empty() || !self.show_thumbnails {
-            glyph("eye-off", 64., 7., 0x155fc3);
-        }
-        for &(tab, y, name) in &rows {
-            let center = y + if tab == Tab::Clip { 36. } else { 16. };
-            let symbol = match tab {
-                Tab::Clip => "media",
-                Tab::Subtitle => "subtitle",
-                Tab::Zoom => "target",
-                Tab::Motion => "frame",
-                Tab::Sound => "waveform",
-                Tab::Mask => "eye-off",
-                Tab::Sticker => "image",
-                Tab::Video => "camera",
-                Tab::Style => "layers",
-            };
-            glyph(symbol, 9., center - 5.5, ink);
-            text(cr, &translate(name), 23., center - 6., 26., ink);
-            let locked = self.locked_tracks.contains(&tab);
-            glyph(
-                if locked { "lock" } else { "unlock" },
-                48.,
-                center - 5.5,
-                if locked { 0x155fc3 } else { 0x707987 },
+            glyph(cr, "timeline-stack", icon_x, middle, 14. * UNIT, muted);
+            paint_label(
+                cr,
+                &label(cr, &translate("轨道"), 11.5, true),
+                25.,
+                middle,
+                23.,
+                muted,
             );
-            glyph(
-                if tab == Tab::Clip && !self.show_thumbnails {
-                    "eye-off"
-                } else {
-                    "eye"
-                },
-                63.,
-                center - 5.5,
-                0x626b76,
-            );
-            fill(cr, (0., y, width + LEFT + 8., 0.6), line, 0.);
-        }
-        fill(cr, (LEFT - 9., 0., 0.6, height), line, 0.);
-        cr.rectangle(LEFT - 2., 0., width + 9., height);
-        cr.clip();
-        cr.translate(LEFT, 0.);
-        let tick = 90. / ratio;
-        let mag = 10f64.powf(tick.log10().floor());
-        let spacing = if tick <= 2. * mag {
-            2.
-        } else if tick <= 5. * mag {
-            5.
-        } else {
-            10.
-        } * mag;
-        let first = (offset / ratio / spacing).floor();
-        for i in 0..=(width / (spacing * ratio)).ceil() as usize + 1 {
-            let t = (first + i as f64) * spacing;
-            let x = t * ratio - offset;
-            if x > width - 32. {
-                break;
+            if !self.locked_tracks.is_empty() {
+                glyph(cr, "timeline-locked", LOCK, middle, 14. * UNIT, ACCENT);
             }
-            let stamp = if spacing >= 1. {
-                let sec = t.round() as u64;
-                format!("{:02}:{:02}", sec / 60, sec % 60)
+            if self.hidden_tracks.is_empty() && self.show_thumbnails {
+                glyph(cr, "timeline-left", 66.75, middle, 14. * UNIT, muted);
             } else {
-                clock(t)
-            };
-            text(cr, &stamp, x + 8., 6., 66., ink);
-            fill(cr, (x, 18., 0.85, 7.), 0xc9cdd1, 0.);
-            for j in 1..5 {
-                fill(
-                    cr,
-                    (x + j as f64 * spacing * ratio / 5., 21., 1., 4.),
-                    line,
-                    0.,
-                );
+                glyph(cr, "timeline-eye-off", EYE, middle, ICON, ACCENT);
             }
         }
-        let tag = |tab: Tab, i: usize, a: f64, b: f64, value: &str| {
-            let Some((_, top, _)) = rows.iter().find(|row| row.0 == tab) else {
+        let _ = cr.save();
+        cr.rectangle(0., RULER_HEIGHT, left + width + INSET, height);
+        cr.clip();
+        for row in &rows {
+            let center = row.middle();
+            if self.active == row.tab {
+                fill(cr, (left, row.top, width, row.height), track, 0.);
+            }
+            let locked = self.locked_tracks.contains(&row.tab);
+            if self.view.collapsed {
+                let (icon, tone) = if locked {
+                    ("timeline-locked", ACCENT)
+                } else {
+                    (row.icon, ink)
+                };
+                glyph(cr, icon, 26. * UNIT, center, ICON, tone);
+            } else {
+                if row.icon == "timeline-spark" {
+                    let arrow = if self.view.folded_motion {
+                        "timeline-right"
+                    } else {
+                        "timeline-down"
+                    };
+                    glyph(cr, arrow, 5.25, center, 10. * UNIT, faint);
+                }
+                glyph(cr, row.icon, icon_x, center, ICON, ink);
+                let name = label(cr, &translate(row.name), 11.5, row.tab == Tab::Clip);
+                paint_label(cr, &name, 31. * UNIT, center, 28. * UNIT, ink);
+                let (symbol, color) = if locked {
+                    ("timeline-locked", ACCENT)
+                } else {
+                    ("timeline-unlocked", faint)
+                };
+                glyph(cr, symbol, LOCK, center, 14. * UNIT, color);
+                let eye = if row.tab == Tab::Clip && !self.show_thumbnails {
+                    "timeline-eye-off"
+                } else {
+                    "timeline-eye"
+                };
+                glyph(cr, eye, EYE, center, ICON, muted);
+            }
+            fill(
+                cr,
+                (0., row.top + row.height - 0.5, left + width + INSET, 0.5),
+                line,
+                0.,
+            );
+        }
+        let _ = cr.restore();
+        fill(cr, (0., RULER_HEIGHT, left + width + INSET, 0.5), line, 0.);
+        fill(cr, (left - INSET, 0., 0.5, height), line, 0.);
+        cr.translate(left, 0.);
+        let _ = cr.save();
+        cr.rectangle(0., 0., width, height);
+        cr.clip();
+        draw_ruler(cr, width, ratio, offset, p.duration(), muted);
+        let _ = cr.save();
+        cr.rectangle(0., RULER_HEIGHT - 1.25, width, height);
+        cr.clip();
+        let mut tag = |tab: Tab, i: usize, a: f64, b: f64, value: &str| {
+            let Some(row) = rows.iter().find(|row| row.tab == tab) else {
                 return;
             };
-            let y = top + 5.;
+            let mid = row.middle();
+            let h = row.height - 8.;
             let x = a * ratio - offset;
-            let length = ((b - a) * ratio - 2.).max(1.);
+            let length = ((b - a) * ratio).max(3. * UNIT);
             if x > width || x + length < 0. {
                 return;
             }
             let selected = self.active == tab && self.selected == Some(i);
-            fill(
-                cr,
-                (x, y, length, 24.),
-                if selected { 0x165fc1 } else { chip },
-                4.,
-            );
+            let label_color = if selected { 0xffffff } else { ink };
+            let gap = UNIT.min((length - UNIT) / 2.);
+            let face = (x + gap, mid - h / 2., length - 2. * gap, h);
+            fill(cr, face, if selected { ACCENT } else { chip }, 6. * UNIT);
+            if row.icon == "timeline-spark" && self.view.folded_motion {
+                return;
+            }
             let left = x.max(0.);
-            text(
-                cr,
-                value,
-                left + 7.,
-                y + 6.,
-                x + length - left - 14.,
-                if selected { 0xffffff } else { ink },
-            );
-            if selected && length > 18. {
-                fill(cr, (x, y - 6., length, 2.), 0x155fc3, 1.);
-                for dx in [3., length - 4.] {
-                    fill(cr, (x + dx, y + 7., 1.1, 10.), 0xf6fbff, 0.5);
+            let visible = (x + length).min(width) - left;
+            if selected {
+                fill(cr, (x, RULER_HEIGHT - 1.25, length, 1.75), ACCENT, 0.875);
+                grips(cr, face.0, face.2, mid, h, false);
+            }
+            if tab == Tab::Zoom {
+                zoom_diagram(
+                    cr,
+                    &p.zooms,
+                    i,
+                    (left, face.1, visible, h),
+                    selected,
+                    label_color,
+                );
+                return;
+            }
+            let mid = if tab == Tab::Sound && visible >= 14. * UNIT {
+                let header = if visible >= 48. * UNIT {
+                    16. * UNIT
+                } else {
+                    0.
+                };
+                let _ = cr.save();
+                rounded(cr, face, 6. * UNIT);
+                cr.clip();
+                thumbnails.waves.sound_band(
+                    cr,
+                    &p.audio_clips[i],
+                    (x, face.1 + header, length, h - header - 2. * UNIT),
+                    width,
+                    if selected { 0xddeafa } else { muted },
+                );
+                let _ = cr.restore();
+                if header == 0. {
+                    return;
                 }
+                face.1 + header * 0.5
+            } else {
+                mid
+            };
+            let icon = if tab == Tab::Sticker {
+                sticker_kind(&p.stickers[i..=i]).1
+            } else {
+                row.icon
+            };
+            if visible >= 42. * UNIT {
+                let mut indent = if selected { 11. } else { 10. } * UNIT;
+                let threshold = if icon == "timeline-title" { 60. } else { 96. } * UNIT;
+                if tab != Tab::Subtitle && visible >= threshold {
+                    glyph(
+                        cr,
+                        icon,
+                        left + indent + 6.5 * UNIT,
+                        mid,
+                        13. * UNIT,
+                        label_color,
+                    );
+                    indent += 18. * UNIT;
+                }
+                let title = label(cr, value, 11.5, true);
+                paint_label(
+                    cr,
+                    &title,
+                    left + indent,
+                    mid,
+                    visible - indent - 10. * UNIT,
+                    label_color,
+                );
+            } else if visible >= 16. * UNIT {
+                let center = left + visible / 2.;
+                if tab == Tab::Subtitle {
+                    let c = value.chars().next().unwrap_or_default();
+                    let title = label(cr, &c.to_string(), 11., false);
+                    paint_label(
+                        cr,
+                        &title,
+                        center - 5.5 * UNIT,
+                        mid,
+                        14. * UNIT,
+                        label_color,
+                    );
+                } else {
+                    glyph(cr, icon, center, mid, 12. * UNIT, label_color);
+                }
+            } else {
+                fill(
+                    cr,
+                    (left + visible / 2. - 0.66, mid - 3.75, 1.32, 7.5),
+                    label_color,
+                    0.66,
+                );
             }
         };
         for (i, c) in p.cues.iter().enumerate() {
@@ -801,7 +1459,7 @@ impl Editor {
             );
         }
         for (i, z) in p.zooms.iter().enumerate() {
-            tag(Tab::Zoom, i, z.start, z.end, &format!("{:.1}×", z.scale));
+            tag(Tab::Zoom, i, z.start, z.end, "");
         }
         for (i, m) in p.screen_motions.iter().enumerate() {
             tag(
@@ -822,17 +1480,7 @@ impl Editor {
             );
         }
         for (i, s) in p.stickers.iter().enumerate() {
-            tag(
-                Tab::Sticker,
-                i,
-                s.start,
-                s.end,
-                s.title
-                    .as_ref()
-                    .map_or(&format!("{} {}", translate("贴图"), i + 1), |t| {
-                        t.text.as_str()
-                    }),
-            );
+            tag(Tab::Sticker, i, s.start, s.end, &sticker_label(s, i));
         }
         for (i, v) in p.video_clips.iter().enumerate() {
             tag(
@@ -844,101 +1492,118 @@ impl Editor {
             );
         }
         for (i, a) in p.audio_clips.iter().enumerate() {
-            tag(
-                Tab::Sound,
-                i,
-                a.start,
-                a.end,
-                &a.path.file_name().unwrap_or_default().to_string_lossy(),
-            );
+            let name = if p.sources.iter().any(|s| s.video == a.path) {
+                format!("{} · 原声", p.title)
+            } else if a.kind == "voiceover" {
+                format!("旁白 {}", i + 1)
+            } else {
+                a.path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            tag(Tab::Sound, i, a.start, a.end, &name);
         }
         let _ = cr.save();
-        let main_top = rows
+        let main_mid = rows
             .iter()
-            .find(|r| r.0 == Tab::Clip)
-            .map_or(RULER_HEIGHT, |r| r.1);
-        cr.translate(0., main_top + 3.);
-        let mut x = -offset;
-        let current = self.index();
+            .find(|r| r.tab == Tab::Clip)
+            .map_or(RULER_HEIGHT, |r| r.middle());
+        let band_height = (self.view.height(Tab::Clip) - 7.).max(1.);
+        cr.translate(0., main_mid - band_height / 2.);
+        let mut start = -offset;
+        let current = p.locate(self.position).0;
         for (i, clip) in p.segments.iter().enumerate() {
-            if x > width {
+            if start > width {
                 break;
             }
-            let size = (clip.length() * ratio - 2.).max(1.);
-            if x + size >= 0. {
+            let duration = clip.length() * ratio;
+            let gap = UNIT.min((duration - UNIT).max(0.) / 2.);
+            let x = start + gap;
+            let size = (duration - 2. * gap).max(UNIT);
+            start += duration;
+            if x + size < 0. {
+                continue;
+            }
+            let active = i == current && self.active == Tab::Clip;
+            let radius = 6. * UNIT;
+            let _ = cr.save();
+            rounded(cr, (x, 0., size, band_height), radius);
+            cr.clip();
+            rgb(cr, if dark { 0x434b59 } else { 0xc8d1dd });
+            let _ = cr.paint();
+            let source = &p.sources[clip.source];
+            let has_audio = thumbnails::waveform::channels(source)
+                .iter()
+                .any(Option::is_some);
+            let film_height = if !self.show_thumbnails {
+                0.
+            } else if has_audio {
+                (band_height * 0.68).round()
+            } else {
+                band_height
+            };
+            if self.show_thumbnails {
+                let cell = film_height * 16. / 9.;
+                let from = (-x / cell).floor().max(0.) as usize;
+                let to = (size.min(width - x) / cell).ceil() as usize;
+                for j in from..to {
+                    let step = cell * j as f64;
+                    let at =
+                        clip.start + (step + (size - step).min(cell) * 0.5) / ratio * clip.speed;
+                    let last = (clip.start + clip.duration - 1. / source.fps).max(clip.start);
+                    if let Some(thumb) = thumbnails.request(&source.video, at.min(last)) {
+                        thumbnails::paint_tile(
+                            cr,
+                            thumb,
+                            (x + step, 0., cell, film_height),
+                            source.width.max(1) as f64 / source.height.max(1) as f64,
+                        );
+                    }
+                }
+            }
+            if has_audio {
+                thumbnails.waves.draw(
+                    cr,
+                    p,
+                    clip,
+                    (
+                        start - duration,
+                        film_height,
+                        duration,
+                        band_height - film_height,
+                    ),
+                    width,
+                    dark,
+                );
+            }
+            film_badges(cr, x.max(0.), (x + size).min(width), i, clip.length());
+            if active {
+                for (rim, color) in [(2.1, 0xffffff), (1.2, ACCENT)] {
+                    rounded(cr, (x, 0., size, band_height), radius);
+                    cr.set_line_width(2. * rim * UNIT);
+                    rgb(cr, color);
+                    let _ = cr.stroke();
+                }
+            }
+            let _ = cr.restore();
+            if active {
+                grips(cr, x, size, band_height / 2., band_height, true);
                 fill(
                     cr,
-                    (x, 0., size, 66.),
-                    if i == current && self.active == Tab::Clip {
-                        0x1461c5
-                    } else {
-                        0xc8d1dd
-                    },
-                    5.,
-                );
-                let _ = cr.save();
-                let inset = if i == current && self.active == Tab::Clip {
-                    1.8
-                } else {
-                    0.
-                };
-                rounded(
-                    cr,
                     (
-                        x + inset,
-                        inset,
-                        (size - 2. * inset).max(0.),
-                        66. - 2. * inset,
+                        x,
+                        RULER_HEIGHT - main_mid + band_height / 2. - 1.25,
+                        size,
+                        1.75,
                     ),
-                    5.,
+                    ACCENT,
+                    0.875,
                 );
-                cr.clip();
-                if self.show_thumbnails {
-                    let cell = 117.;
-                    let from = (-x / cell).floor().max(0.) as usize;
-                    let to = (size.min(width - x) / cell).ceil() as usize;
-                    let source = &p.sources[clip.source];
-                    for j in from..to {
-                        let step = cell * j as f64;
-                        let at = clip.start
-                            + (step + (size - step).min(cell) * 0.5) / ratio * clip.speed;
-                        let last = (clip.start + clip.duration - 1. / source.fps).max(clip.start);
-                        if let Some(thumb) = self.thumbnails.request(&source.video, at.min(last)) {
-                            blit(cr, thumb, (x + step, 0., cell, 66.));
-                        }
-                    }
-                }
-                let left = x.max(0.);
-                fill(cr, (left + 4., 4., 34., 15.), 0x25374f, 3.);
-                text(
-                    cr,
-                    &translate(&format!("第 {} 段", i + 1)),
-                    left + 7.,
-                    5.,
-                    30.,
-                    0xffffff,
-                );
-                let end = (x + size).min(width);
-                if end - left > 112. {
-                    fill(cr, (end - 33., 4., 29., 15.), 0x25374f, 3.);
-                    text(
-                        cr,
-                        &format!("{:.1}s", clip.length()),
-                        end - 30.,
-                        5.,
-                        25.,
-                        0xffffff,
-                    );
-                }
-                if i == current && self.active == Tab::Clip {
-                    for dx in [4., size - 6.] {
-                        fill(cr, (x + dx, 25., 1.5, 16.), 0xffffff, 1.);
-                    }
-                }
-                let _ = cr.restore();
             }
-            x += clip.length() * ratio;
         }
+        let _ = cr.restore();
         let _ = cr.restore();
         for m in &p.markers {
             fill(
@@ -950,16 +1615,18 @@ impl Editor {
         }
         if let Some(drag) = self.timeline_drag.filter(|d| d.delta.abs() * ratio >= 3.) {
             let (a, b) = drag.range(p.duration());
-            let top = if drag.action == Action::Marker {
-                0.
+            let (top, bottom) = if drag.action == Action::Marker {
+                (0., RULER_HEIGHT)
             } else {
-                rows.iter().find(|r| r.0 == drag.tab).map_or(0., |r| r.1)
+                rows.iter()
+                    .find(|r| r.tab == drag.tab)
+                    .map_or((0., 0.), |r| (r.top.max(RULER_HEIGHT), r.top + r.height))
             };
             cr.rectangle(
                 a * ratio - offset,
                 top + 2.,
                 ((b - a) * ratio).max(2.),
-                if drag.tab == Tab::Clip { 60. } else { 27. },
+                (bottom - top - 4.).max(0.),
             );
             cr.set_source_rgba(0.1, 0.6, 0.96, 0.5);
             let _ = cr.fill_preserve();
@@ -971,10 +1638,11 @@ impl Editor {
             let x = at * ratio - offset;
             fill(cr, (x - 0.5, 5., 1., height), 0x798293, 0.);
         }
+        let _ = cr.restore();
         let x = self.position * ratio - offset;
-        fill(cr, (x - 0.6, 16., 1.2, height), 0x155fc3, 0.);
-        fill(cr, (x - 5., 5., 10., 12.), 0x155fc3, 3.);
-        fill(cr, (x - 1.5, 8., 3., 3.), 0xffffff, 1.5);
+        if include_playhead && (0.0..=width).contains(&x) {
+            playhead(cr, x, height);
+        }
     }
 }
 
