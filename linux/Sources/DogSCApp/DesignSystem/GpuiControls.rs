@@ -26,6 +26,7 @@ pub(super) struct ControlState {
     pub(super) looping: bool,
     pub(super) guides: bool,
     pub(super) fast: bool,
+    pub(super) confirming_trash: bool,
     menu: Menu,
     anchor: Point<Pixels>,
     adjusting: Option<Slider>,
@@ -41,6 +42,7 @@ impl Default for ControlState {
             looping: false,
             guides: false,
             fast: false,
+            confirming_trash: false,
             menu: Menu::Preferences,
             anchor: Point::default(),
             adjusting: None,
@@ -359,41 +361,165 @@ fn can_trash(project: &Project) -> bool {
         && path.join("project.json").is_file()
 }
 
-fn trash(e: &mut Workspace, w: &mut Window, cx: &mut Context<Workspace>) {
+fn trash(e: &mut Workspace, _w: &mut Window, cx: &mut Context<Workspace>) {
     if !can_trash(&e.project) {
         return;
     }
-    let root = e.project.root.clone();
-    let prompt = w.prompt(
-        PromptLevel::Warning,
-        "将整个工程移到回收站？",
-        Some(&root.display().to_string()),
-        &["取消", "移到回收站"],
-        cx,
-    );
-    cx.spawn_in(w, async move |weak, cx| {
-        if !matches!(prompt.await, Ok(1)) {
-            return;
-        }
-        let _ = weak.update_in(cx, |e, w, cx| {
-            use gio::prelude::FileExt as _;
-            if root != e.project.root || !can_trash(&e.project) {
-                return;
-            }
-            match e.project.save().and_then(|_| {
-                gio::File::for_path(&root)
-                    .trash(gio::Cancellable::NONE)
-                    .map_err(|err| err.to_string())
-            }) {
-                Ok(()) => w.remove_window(),
-                Err(error) => {
-                    e.status = format!("未能移到回收站 · {error}");
+    e.settings = false;
+    e.controls.confirming_trash = true;
+    cx.notify();
+}
+
+impl Workspace {
+    pub(super) fn trash_prompt(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let c = palette(self.dark);
+        let root = self.project.root.clone();
+        let path_text = root.display().to_string();
+        let danger = 0xd64848;
+        let buttons = div()
+            .flex()
+            .justify_end()
+            .gap(ui(8.))
+            .child(
+                div()
+                    .id("trash-cancel")
+                    .px(ui(14.))
+                    .py(ui(6.))
+                    .rounded(ui(7.))
+                    .bg(rgb(c.well))
+                    .text_size(ui(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(c.text))
+                    .cursor_pointer()
+                    .hover(move |s| s.opacity(0.88))
+                    .child("取消")
+                    .on_click(cx.listener(|e, _, _, cx| {
+                        cx.stop_propagation();
+                        e.controls.confirming_trash = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("trash-accept")
+                    .px(ui(14.))
+                    .py(ui(6.))
+                    .rounded(ui(7.))
+                    .bg(rgb(danger))
+                    .text_size(ui(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(0xffffff))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child("移到回收站")
+                    .on_click(cx.listener(move |e, _, w, cx| {
+                        use gio::prelude::FileExt as _;
+                        cx.stop_propagation();
+                        e.controls.confirming_trash = false;
+                        if root != e.project.root || !can_trash(&e.project) {
+                            cx.notify();
+                            return;
+                        }
+                        match e.project.save().and_then(|_| {
+                            gio::File::for_path(&root)
+                                .trash(gio::Cancellable::NONE)
+                                .map_err(|err| err.to_string())
+                        }) {
+                            Ok(()) => w.remove_window(),
+                            Err(error) => {
+                                e.status = format!("未能移到回收站 · {error}");
+                                cx.notify();
+                            }
+                        }
+                    })),
+            );
+        div()
+            .id("trash-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x10152242))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|e, _, _, cx| {
+                    cx.stop_propagation();
+                    e.controls.confirming_trash = false;
                     cx.notify();
-                }
-            }
-        });
-    })
-    .detach();
+                }),
+            )
+            .child(
+                div()
+                    .id("trash-dialog")
+                    .w(ui(380.))
+                    .rounded(ui(14.))
+                    .p(ui(18.))
+                    .bg(rgb(c.panel))
+                    .border_1()
+                    .border_color(rgb(c.line))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(ui(12.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui(10.))
+                            .child(
+                                div()
+                                    .size(ui(28.))
+                                    .flex_none()
+                                    .rounded(ui(8.))
+                                    .bg(rgba(0xd648481a))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(glyph("trash", 14., danger)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(ui(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(c.text))
+                                    .child("将整个工程移到回收站？"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui(11.5))
+                            .text_color(rgb(c.muted))
+                            .child("将先保存当前编辑，再将工程及其素材移到系统回收站。"),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(ui(8.))
+                            .bg(rgb(c.well))
+                            .border_1()
+                            .border_color(rgb(c.line))
+                            .px(ui(10.))
+                            .py(ui(7.))
+                            .overflow_hidden()
+                            .flex()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(ui(11.))
+                                    .text_color(rgb(c.muted))
+                                    .child(path_text),
+                            ),
+                    )
+                    .child(buttons),
+            )
+    }
 }
 
 impl Workspace {

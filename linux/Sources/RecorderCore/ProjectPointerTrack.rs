@@ -481,6 +481,41 @@ fn glyph(cr: &Context, shape: Shape, white: bool) {
     }
 }
 
+/// Render a centered preview bitmap (BGRA for GPUI RenderImage) using the
+/// exact vector cursor geometry shared with preview and video export.
+pub fn preview_image(asset_id: &str, size: i32) -> Option<Vec<u8>> {
+    if size <= 0 {
+        return None;
+    }
+    let kind = match asset_id {
+        "system.automatic" | "dogsc.rounded-arrow" | "dogsc.rounded-arrow.white" => Shape::Rounded,
+        other => shape(other),
+    };
+    let mut surface = ImageSurface::create(Format::ARgb32, size, size).ok()?;
+    let cr = Context::new(&surface).ok()?;
+    let s = f64::from(size);
+    let scale = s / 64.;
+    match kind {
+        Shape::Hidden | Shape::Inherit => return None,
+        Shape::Rounded | Shape::Arrow => cr.translate(s * 0.31, s * 0.16),
+        Shape::Hand => cr.translate(s * 0.45, s * 0.17),
+        _ => cr.translate(s * 0.5, s * 0.5),
+    }
+    cr.scale(scale, scale);
+    glyph(&cr, kind, asset_id == "dogsc.rounded-arrow.white");
+    drop(cr);
+    surface.flush();
+    let stride = surface.stride() as usize;
+    let width = size as usize;
+    let data = surface.data().ok()?;
+    let mut out = Vec::with_capacity(width * width * 4);
+    for y in 0..width {
+        let row = &data[y * stride..y * stride + width * 4];
+        out.extend_from_slice(row);
+    }
+    Some(out)
+}
+
 pub fn paint(
     cr: &Context,
     source: &Source,

@@ -578,6 +578,14 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.controls.confirming_trash {
+            if key == "escape" {
+                self.controls.confirming_trash = false;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.closing_export {
             if matches!(key, "escape" | "enter") {
                 self.closing_export = false;
@@ -804,6 +812,9 @@ impl Render for Workspace {
         root = root.child(self.export_view(window, cx));
         if self.prompt.is_some() {
             root = root.child(self.prompt_view(cx))
+        }
+        if self.controls.confirming_trash {
+            root = root.child(self.trash_prompt(cx));
         }
         if self.closing_export {
             if self.exporting() {
