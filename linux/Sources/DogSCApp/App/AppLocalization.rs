@@ -788,6 +788,8 @@ mod tests {
                 .arg("--nocapture")
                 .env("DOGSC_LANGUAGE_XVFB", "1")
                 .env("GDK_BACKEND", "x11")
+                .env("NO_AT_BRIDGE", "1")
+                .env("GIO_USE_VFS", "local")
                 .env("G_DEBUG", "fatal-warnings")
                 .status()
                 .unwrap()
